@@ -1,0 +1,524 @@
+{
+  "name": "15-chatwoot-status-audit",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "chatwoot-status-0a1b2c3d4e5f6071",
+        "responseMode": "responseNode",
+        "authentication": "none",
+        "options": {}
+      },
+      "id": "ca5f0e0e-0000-4000-8000-000000000001",
+      "name": "POST /webhook/chatwoot-status-{slug}",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        220,
+        420
+      ],
+      "webhookId": "15-chatwoot-status-0a1b2c3d4e5f6071",
+      "notes": "Unguessable random slug per Pitfall 8 (Chatwoot does not sign outbound webhooks). Slug = 0a1b2c3d4e5f6071 (16 hex chars from openssl rand -hex 8). Configure Chatwoot outbound webhook URL to https://auto.marea-capital.example/webhook/chatwoot-status-0a1b2c3d4e5f6071 — only conversation_status_changed event subscribed. Documented in automation/docs/n8n-import-runbook/15-06.md."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"ok\",\n  \"workflow\": \"15-chatwoot-status-audit\"\n}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "ca5f0e0e-0000-4000-8000-000000000002",
+      "name": "200 accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Filter: only act on conversation_status_changed transitions of pending -> open.\n// Per Pitfall 11 (the design notes): Chatwoot fires conversation_status_changed on EVERY\n// status change (open->resolved, resolved->open, etc.). The audit path only cares about\n// pending->open because that is the human-manual handoff signature when bot-handler did\n// not fire its primary envelope.\n//\n// Webhook bodies arrive on $json directly when the trigger uses responseNode (no .body wrap).\n// Defensive: handle both shapes.\n\nconst raw = ($json && $json.body && typeof $json.body === 'object') ? $json.body : $json;\n\nif (raw.event !== 'conversation_status_changed') {\n  return [{ json: { ignored: true, reason: 'wrong_event', event: raw.event } }];\n}\nif (raw.status !== 'open') {\n  return [{ json: { ignored: true, reason: 'not_status_open', status: raw.status } }];\n}\n\n// changed_attributes is an array of {field: [old, new]} entries.\n// Look for a status entry whose old value was 'pending'.\nconst attrs = Array.isArray(raw.changed_attributes) ? raw.changed_attributes : [];\nconst statusEntry = attrs.find(a => a && a.status);\nlet prevStatus = null;\nif (statusEntry && statusEntry.status) {\n  if (Array.isArray(statusEntry.status)) {\n    prevStatus = statusEntry.status[0];\n  } else if (typeof statusEntry.status === 'object') {\n    prevStatus = statusEntry.status.old || statusEntry.status.previous;\n  }\n}\nif (prevStatus !== 'pending') {\n  return [{ json: { ignored: true, reason: 'not_pending_to_open', prev_status: prevStatus } }];\n}\n\nreturn [{ json: { ...raw, _audit_pass: true } }];\n"
+      },
+      "id": "ca5f0e0e-0000-4000-8000-000000000003",
+      "name": "filter pending->open",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "is-ignored",
+              "leftValue": "={{ $json.ignored }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "ca5f0e0e-0000-4000-8000-000000000004",
+      "name": "skip if ignored",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        900,
+        420
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "ca5f0e0e-0000-4000-8000-000000000005",
+      "name": "ignored (NoOp)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1140,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Build sub_person_input for the audit path.\n//\n// Trade-off documented in 15-06.md: We can't read AUTO-01's per-workflow static-data\n// idempotency store from a different workflow, so we trust the shared sub-workflow\n// 15-sub-twenty-upsert-person's phone/email dedup (via Twenty filter DSL) to prevent\n// duplicates with primary-path-created Persons. Audit-path output sets a clear\n// qualification_summary header so Sales Lead knows the lead came in without bot LEAD_DATA.\n//\n// Inbox -> lead_source mapping mirrors AUTO-01 (UPPER_SNAKE per webhook-contracts.md).\n\nconst cw = $json;\n// Merge contact sources field-by-field: Chatwoot's meta.sender often carries only\n// the display name in status-changed payloads; phone/email live in contact_inbox.contact.\nconst ms = (cw.meta && cw.meta.sender) || {};\nconst ci = (cw.contact_inbox && cw.contact_inbox.contact) || {};\nconst contact = {\n  name: ms.name || ci.name || '',\n  phone_number: ms.phone_number || ci.phone_number || '',\n  email: ms.email || ci.email || ''\n};\n\nconst INBOX_TO_SOURCE = { 1: 'WEB_CHAT', 2: 'WHATSAPP' };\nconst lead_source = INBOX_TO_SOURCE[cw.inbox_id] || 'OTHER';\n\nconst qualification_summary =\n  `**Handoff (audit path)**\\n\\n` +\n  `Manually toggled to open at ${new Date().toISOString()}. ` +\n  `Conversation: ${cw.id}. Inbox: ${cw.inbox_id}.\\n\\n` +\n  `No bot LEAD_DATA — human agent took over directly.`;\n\nreturn [{\n  json: {\n    sub_person_input: {\n      name: contact.name || 'Chatwoot Audit Lead',\n      phone: contact.phone_number || '',\n      phone_e164: '',\n      email: (contact.email || '').toLowerCase(),\n      development_interest: [],\n      budget_range: 'UNKNOWN',\n      buyer_type: 'UNKNOWN',\n      nationality: 'UNKNOWN',\n      timeline: 'UNKNOWN',\n      lead_source,\n      qualification_summary,\n      ai_conversation_append: ''\n    }\n  }\n}];\n"
+      },
+      "id": "ca5f0e0e-0000-4000-8000-000000000006",
+      "name": "shape sub_person_input (audit)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        580
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "as0mKJcfWDLkm8cI",
+          "mode": "list",
+          "cachedResultName": "15-sub-phone-normalize"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "phone": "={{ $json.sub_person_input.phone }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "phone",
+              "displayName": "phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "ca5f0e0e-0000-4000-8000-000000000007",
+      "name": "Execute Workflow: 15-sub-phone-normalize",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1380,
+        580
+      ],
+      "notes": "Calls 15-sub-phone-normalize (live ID as0mKJcfWDLkm8cI hardcoded — clean import, no post-import wiring needed)."
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Merge phone_e164 back into sub_person_input.\nconst upstream = $('shape sub_person_input (audit)').first().json;\nconst phone_e164 = ($json && $json.phone_e164) || '';\nconst sub_person_input = {\n  ...upstream.sub_person_input,\n  phone_e164\n};\nreturn [{\n  json: {\n    sub_person_input,\n    name: sub_person_input.name,\n    phone_e164: sub_person_input.phone_e164,\n    email: sub_person_input.email,\n    development_interest: sub_person_input.development_interest,\n    budget_range: sub_person_input.budget_range,\n    buyer_type: sub_person_input.buyer_type,\n    nationality: sub_person_input.nationality,\n    timeline: sub_person_input.timeline,\n    lead_source: sub_person_input.lead_source,\n    qualification_summary: sub_person_input.qualification_summary,\n    ai_conversation_append: sub_person_input.ai_conversation_append\n  }\n}];\n"
+      },
+      "id": "ca5f0e0e-0000-4000-8000-000000000008",
+      "name": "merge phone_e164 back",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1620,
+        580
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "OjEBXptNcSyhiAqx",
+          "mode": "list",
+          "cachedResultName": "15-sub-twenty-upsert-person"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "name": "={{ $json.name }}",
+            "phone_e164": "={{ $json.phone_e164 }}",
+            "email": "={{ $json.email }}",
+            "development_interest": "={{ $json.development_interest }}",
+            "budget_range": "={{ $json.budget_range }}",
+            "buyer_type": "={{ $json.buyer_type }}",
+            "nationality": "={{ $json.nationality }}",
+            "timeline": "={{ $json.timeline }}",
+            "lead_source": "={{ $json.lead_source }}",
+            "qualification_summary": "={{ $json.qualification_summary }}",
+            "ai_conversation_append": "={{ $json.ai_conversation_append }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "phone_e164",
+              "displayName": "phone_e164",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "email",
+              "displayName": "email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "development_interest",
+              "displayName": "development_interest",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "array"
+            },
+            {
+              "id": "budget_range",
+              "displayName": "budget_range",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "buyer_type",
+              "displayName": "buyer_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "nationality",
+              "displayName": "nationality",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "timeline",
+              "displayName": "timeline",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "lead_source",
+              "displayName": "lead_source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "qualification_summary",
+              "displayName": "qualification_summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "ai_conversation_append",
+              "displayName": "ai_conversation_append",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "ca5f0e0e-0000-4000-8000-000000000009",
+      "name": "Execute Workflow: 15-sub-twenty-upsert-person",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1860,
+        580
+      ],
+      "notes": "Calls 15-sub-twenty-upsert-person (live ID OjEBXptNcSyhiAqx hardcoded — clean import, no post-import wiring needed)."
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Shape input for 15-sub-twenty-upsert-opportunity.\nconst person_id = ($json && $json.person_id) || '';\nif (!person_id) {\n  throw new Error('audit: upsert-person did not return person_id');\n}\nconst upstream = $('shape sub_person_input (audit)').first().json;\nconst sub = upstream.sub_person_input;\nreturn [{\n  json: {\n    person_id,\n    development_interest: sub.development_interest,\n    budget_range: sub.budget_range,\n    name: sub.name\n  }\n}];\n"
+      },
+      "id": "ca5f0e0e-0000-4000-8000-000000000010",
+      "name": "shape opportunity input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2100,
+        580
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "SUh1YQy9UhQf8iqv",
+          "mode": "list",
+          "cachedResultName": "15-sub-twenty-upsert-opportunity"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "person_id": "={{ $json.person_id }}",
+            "development_interest": "={{ $json.development_interest }}",
+            "budget_range": "={{ $json.budget_range }}",
+            "name": "={{ $json.name }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "person_id",
+              "displayName": "person_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "development_interest",
+              "displayName": "development_interest",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "array"
+            },
+            {
+              "id": "budget_range",
+              "displayName": "budget_range",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "ca5f0e0e-0000-4000-8000-000000000011",
+      "name": "Execute Workflow: 15-sub-twenty-upsert-opportunity",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2340,
+        580
+      ],
+      "notes": "Calls 15-sub-twenty-upsert-opportunity (live ID SUh1YQy9UhQf8iqv hardcoded — clean import, no post-import wiring needed)."
+    }
+  ],
+  "connections": {
+    "POST /webhook/chatwoot-status-{slug}": {
+      "main": [
+        [
+          {
+            "node": "200 accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "200 accepted": {
+      "main": [
+        [
+          {
+            "node": "filter pending->open",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "filter pending->open": {
+      "main": [
+        [
+          {
+            "node": "skip if ignored",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "skip if ignored": {
+      "main": [
+        [
+          {
+            "node": "ignored (NoOp)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "shape sub_person_input (audit)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "shape sub_person_input (audit)": {
+      "main": [
+        [
+          {
+            "node": "Execute Workflow: 15-sub-phone-normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Workflow: 15-sub-phone-normalize": {
+      "main": [
+        [
+          {
+            "node": "merge phone_e164 back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "merge phone_e164 back": {
+      "main": [
+        [
+          {
+            "node": "Execute Workflow: 15-sub-twenty-upsert-person",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Workflow: 15-sub-twenty-upsert-person": {
+      "main": [
+        [
+          {
+            "node": "shape opportunity input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "shape opportunity input": {
+      "main": [
+        [
+          {
+            "node": "Execute Workflow: 15-sub-twenty-upsert-opportunity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "errorWorkflow": "Kpj27INP105RBTyb",
+    "timezone": "America/Cancun"
+  },
+  "active": false,
+  "versionId": "15-06-chatwoot-status-audit-v1",
+  "id": "15-chatwoot-status-audit",
+  "meta": {
+    "templateId": "marea-phase15-secondary",
+    "description": "Secondary audit path for Chatwoot conversation_status_changed webhook. Fires only on the pending -> open transition (Pitfall 11). Catches manual handoffs Sales Lead performs without the bot LEAD_DATA emit. Webhook path uses an unguessable 16-hex slug (Pitfall 8 — Chatwoot does not sign outbound webhooks). Slug = 0a1b2c3d4e5f6071 — public URL: https://auto.marea-capital.example/webhook/chatwoot-status-0a1b2c3d4e5f6071. Configure Chatwoot Settings -> Integrations -> Webhooks accordingly. Trade-off: cross-workflow idempotency lookup against AUTO-01's static-data store is impractical, so dedup falls through to the shared 15-sub-twenty-upsert-person phone/email dedup. Audit-path qualification_summary marks the lead as a manual handoff so Sales Lead can distinguish it from the bot-driven path.",
+    "wireKeyReference": "automation/docs/webhook-contracts.md §Chatwoot audit envelope",
+    "subWorkflowReferences": [
+      "15-sub-phone-normalize",
+      "15-sub-twenty-upsert-person",
+      "15-sub-twenty-upsert-opportunity",
+      "15-dead-letter"
+    ],
+    "unguessableSlug": "0a1b2c3d4e5f6071",
+    "hardcodedSubWorkflowIds": {
+      "15-sub-phone-normalize": "as0mKJcfWDLkm8cI",
+      "15-sub-twenty-upsert-person": "OjEBXptNcSyhiAqx",
+      "15-sub-twenty-upsert-opportunity": "SUh1YQy9UhQf8iqv",
+      "15-dead-letter": "Kpj27INP105RBTyb"
+    }
+  },
+  "tags": [
+    {
+      "name": "phase-15",
+      "id": "phase-15"
+    },
+    {
+      "name": "secondary-audit",
+      "id": "secondary-audit"
+    },
+    {
+      "name": "chatwoot",
+      "id": "chatwoot"
+    }
+  ]
+}

@@ -1,0 +1,153 @@
+{
+  "name": "15-sub-chatwoot-mention-ops",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "account_id",
+              "type": "number"
+            },
+            {
+              "name": "conversation_id",
+              "type": "number"
+            },
+            {
+              "name": "summary_text",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "r5a6c5e0-0000-4000-8000-000000000001",
+      "name": "When called by another workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Dead-letter / ops-alert variant. Same contract as 15-sub-chatwoot-mention but pings OPS.\n// Per the design notes §\"Error Handling\": final-failure dead-letter posts 'an urgent Chatwoot private\n// note mentioning Ops' — Ops is MAREA partner (per user memory), receives ops alerts.\n// Dedicated sub-workflow (vs parameterizing SALES_LEAD variant) keeps dead-letter target explicit\n// and auditable; Plan 15-06 dead-letter workflow will Execute Workflow into THIS one.\nconst opsId = $vars.OPS_USER_ID;\nif (!opsId) {\n  throw new Error('OPS_USER_ID workflow variable not set — see automation/docs/n8n-import-runbook.md');\n}\nconst opsDisplay = 'Ops';\nconst encoded = encodeURIComponent(opsDisplay);\nconst mentionLink = `[@${opsDisplay}](mention://user/${opsId}/${encoded})`;\nreturn [{ json: {\n  content: `${mentionLink} ${$json.summary_text}`,\n  account_id: $json.account_id,\n  conversation_id: $json.conversation_id,\n  mention_user_id: opsId\n} }];\n"
+      },
+      "id": "r5a6c5e0-0000-4000-8000-000000000002",
+      "name": "build mention content",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://chatwoot-rails:3000/api/v1/accounts/{{ $json.account_id }}/conversations/{{ $json.conversation_id }}/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content: $json.content, message_type: \"outgoing\", private: true }) }}",
+        "options": {}
+      },
+      "id": "r5a6c5e0-0000-4000-8000-000000000003",
+      "name": "POST private note",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "Bm2mxFbHh2uf81lR",
+          "name": "Chatwoot User API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Shape output to canonical contract.\nconst body = $json;\nreturn [{ json: {\n  message_id: body.id,\n  mention_user_id: $vars.OPS_USER_ID\n} }];\n"
+      },
+      "id": "r5a6c5e0-0000-4000-8000-000000000004",
+      "name": "shape output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1020,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "When called by another workflow": {
+      "main": [
+        [
+          {
+            "node": "build mention content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "build mention content": {
+      "main": [
+        [
+          {
+            "node": "POST private note",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST private note": {
+      "main": [
+        [
+          {
+            "node": "shape output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "errorWorkflow": ""
+  },
+  "active": false,
+  "versionId": "15-02-chatwoot-mention-ops-v1",
+  "id": "15-sub-chatwoot-mention-ops",
+  "meta": {
+    "templateId": "marea-phase15-shared",
+    "description": "Dead-letter / ops-alert variant of 15-sub-chatwoot-mention. Same IN/OUT contract; targets OPS_USER_ID. Invoked by Plan 15-06 dead-letter workflow after 3 exponential-backoff retries exhaust."
+  },
+  "tags": [
+    {
+      "name": "phase-15",
+      "id": "phase-15"
+    },
+    {
+      "name": "shared-subworkflow",
+      "id": "shared-subworkflow"
+    },
+    {
+      "name": "chatwoot",
+      "id": "chatwoot"
+    },
+    {
+      "name": "dead-letter",
+      "id": "dead-letter"
+    }
+  ]
+}

@@ -1,0 +1,407 @@
+{
+  "name": "15-sub-twenty-upsert-opportunity",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "person_id",
+              "type": "string"
+            },
+            {
+              "name": "development_interest",
+              "type": "array"
+            },
+            {
+              "name": "budget_range",
+              "type": "string"
+            },
+            {
+              "name": "name",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "o3a6c3e0-0000-4000-8000-000000000001",
+      "name": "When called by another workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        200,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// budget_range wire-value (UPPER_SNAKE per webhook-contracts.md) → USD midpoint → Twenty\n// amount composite ({amountMicros, currencyCode}). Per Pitfall 4 (the design notes): Twenty's amount\n// wire-format is composite, NOT a scalar.\n// Per the design notes \"Opportunity Amount\" table: 200k / 375k / 750k / 1.5M USD.\nconst midpoints = {\n  'UNDER_250K':        200000,\n  'RANGE_250K_500K':   375000,\n  'RANGE_500K_1M':     750000,\n  'OVER_1M':          1500000\n};\nconst br = $json.budget_range || '';\nconst usd = midpoints[br];\nconst amount = usd ? { amountMicros: usd * 1000000, currencyCode: 'USD' } : null;\n\nconst devs = Array.isArray($json.development_interest) ? $json.development_interest : [];\n// Opportunity name uses display labels (UI-facing). Mapping from UPPER_SNAKE wire-values:\nconst devDisplay = {\n  'MAREA_33':     'Marea 33',\n  'SELVA_36': 'Selva 36'\n};\nconst devNames = devs.map(d => devDisplay[d] || d);\nconst oppName = devNames.length > 0\n  ? `${$json.name} — ${devNames.join(' + ')}`\n  : `${$json.name} — (sin definir)`;\n\n// Build open-stage DSL filter. Stage wire-values from webhook-contracts.md §Twenty Opportunity\n// (live GET 2026-04-23). Note NEGOCIACION wire-value has no accent even though display label\n// retains 'Negociación' — Phase 14 bootstrap intentionally strips accents for enum safety.\n// Open stages 1-6 = Nuevo → Reservado. Closed 7-8 = CERRADO, PERDIDO (trigger returning-lead\n// \"created_after_closed\" branch).\nconst OPEN_STAGES = ['NUEVO', 'CONTACTADO', 'CALIFICADO', 'VISITA_AGENDADA', 'NEGOCIACION', 'RESERVADO'];\nconst filter_open_stages = `and(pointOfContactId[eq]:\"${$json.person_id}\",stage[in]:[${OPEN_STAGES.join(',')}])`;\n\nreturn [{ json: { ...$json, amount, opportunity_name: oppName, filter_open_stages } }];\n"
+      },
+      "id": "o3a6c3e0-0000-4000-8000-000000000002",
+      "name": "compute amount + opportunity_name",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://100.64.0.20:3000/rest/opportunities",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filter",
+              "value": "={{ $json.filter_open_stages }}"
+            },
+            {
+              "name": "limit",
+              "value": "1"
+            },
+            {
+              "name": "depth",
+              "value": "0"
+            }
+          ]
+        },
+        "sendBody": false,
+        "options": {}
+      },
+      "id": "o3a6c3e0-0000-4000-8000-000000000003",
+      "name": "GET open opportunities",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        680,
+        400
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GZzorrXgJAmhnYN3",
+          "name": "Twenty CRM API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-open-opp",
+              "leftValue": "={{ ($json.data && $json.data.opportunities ? $json.data.opportunities.length : 0) }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "o3a6c3e0-0000-4000-8000-000000000004",
+      "name": "has open opportunity?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        920,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=http://100.64.0.20:3000/rest/opportunities/{{ $json.data.opportunities[0].id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $node[\"compute amount + opportunity_name\"].json.opportunity_name, amount: $node[\"compute amount + opportunity_name\"].json.amount }) }}",
+        "options": {}
+      },
+      "id": "o3a6c3e0-0000-4000-8000-000000000005",
+      "name": "PATCH /rest/opportunities/{id}",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        240
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GZzorrXgJAmhnYN3",
+          "name": "Twenty CRM API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Shape PATCH output\nconst body = $json.data || $json;\nconst opp = (body && body.updateOpportunity) || (body && body.opportunity) || body;\nreturn [{ json: { opportunity_id: opp.id, action: 'updated_open' } }];\n"
+      },
+      "id": "o3a6c3e0-0000-4000-8000-000000000006",
+      "name": "shape PATCH output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://100.64.0.20:3000/rest/opportunities",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filter",
+              "value": "=pointOfContactId[eq]:\"{{ $node[\"compute amount + opportunity_name\"].json.person_id }}\""
+            },
+            {
+              "name": "limit",
+              "value": "50"
+            },
+            {
+              "name": "depth",
+              "value": "0"
+            }
+          ]
+        },
+        "sendBody": false,
+        "options": {}
+      },
+      "id": "o3a6c3e0-0000-4000-8000-000000000007",
+      "name": "GET all opportunities for person",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1180,
+        480
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GZzorrXgJAmhnYN3",
+          "name": "Twenty CRM API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://100.64.0.20:3000/rest/opportunities",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ name: $node[\"compute amount + opportunity_name\"].json.opportunity_name, stage: \"NUEVO\", pointOfContactId: $node[\"compute amount + opportunity_name\"].json.person_id, amount: $node[\"compute amount + opportunity_name\"].json.amount, closeDate: null, position: 0 }) }}",
+        "options": {}
+      },
+      "id": "o3a6c3e0-0000-4000-8000-000000000008",
+      "name": "POST /rest/opportunities",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1420,
+        480
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GZzorrXgJAmhnYN3",
+          "name": "Twenty CRM API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Shape POST output: distinguish \"created\" (first-ever opportunity) vs \"created_after_closed\"\n// (person had only CERRADO/PERDIDO opps → re-engagement). Per the design notes §Returning-Lead Opp Policy.\nconst body = $json.data || $json;\nconst opp = (body && body.createOpportunity) || (body && body.opportunity) || body;\nconst priorList = ($node[\"GET all opportunities for person\"].json.data && $node[\"GET all opportunities for person\"].json.data.opportunities) || [];\nconst createdId = opp && opp.id;\nconst priorStages = priorList.filter(o => o && o.id !== createdId).map(o => o.stage);\nconst closed = new Set(['CERRADO', 'PERDIDO']);\nconst hadOnlyClosed = priorStages.length > 0 && priorStages.every(s => closed.has(s));\nconst action = hadOnlyClosed ? 'created_after_closed' : 'created';\nreturn [{ json: { opportunity_id: opp.id, action } }];\n"
+      },
+      "id": "o3a6c3e0-0000-4000-8000-000000000009",
+      "name": "shape POST output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1660,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "append"
+      },
+      "id": "o3a6c3e0-0000-4000-8000-000000000010",
+      "name": "combine branches",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        1900,
+        360
+      ]
+    }
+  ],
+  "connections": {
+    "When called by another workflow": {
+      "main": [
+        [
+          {
+            "node": "compute amount + opportunity_name",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "compute amount + opportunity_name": {
+      "main": [
+        [
+          {
+            "node": "GET open opportunities",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET open opportunities": {
+      "main": [
+        [
+          {
+            "node": "has open opportunity?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "has open opportunity?": {
+      "main": [
+        [
+          {
+            "node": "PATCH /rest/opportunities/{id}",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "GET all opportunities for person",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PATCH /rest/opportunities/{id}": {
+      "main": [
+        [
+          {
+            "node": "shape PATCH output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET all opportunities for person": {
+      "main": [
+        [
+          {
+            "node": "POST /rest/opportunities",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /rest/opportunities": {
+      "main": [
+        [
+          {
+            "node": "shape POST output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "shape PATCH output": {
+      "main": [
+        [
+          {
+            "node": "combine branches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "shape POST output": {
+      "main": [
+        [
+          {
+            "node": "combine branches",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "errorWorkflow": ""
+  },
+  "active": false,
+  "versionId": "15-02-twenty-upsert-opportunity-v2",
+  "id": "15-sub-twenty-upsert-opportunity",
+  "meta": {
+    "templateId": "marea-phase15-shared",
+    "description": "Twenty Opportunity upsert with returning-lead policy: reuse open (stages 1-6) OR create new. Amount = USD midpoint of budget_range bucket as {amountMicros, currencyCode} composite. Linked via pointOfContactId. Returns {opportunity_id, action}. Stage wire-values from webhook-contracts.md §Twenty Opportunity (live capture 2026-04-23): NEGOCIACION has no accent even though display label is 'Negociación' — Phase 14 enum-safety strip. If stage[in]:[...] ever returns 400, fall back to or(stage[eq]:NUEVO,...) form.",
+    "stageWireValues": {
+      "open": [
+        "NUEVO",
+        "CONTACTADO",
+        "CALIFICADO",
+        "VISITA_AGENDADA",
+        "NEGOCIACION",
+        "RESERVADO"
+      ],
+      "closed": [
+        "CERRADO",
+        "PERDIDO"
+      ]
+    },
+    "wireKeyReference": "automation/docs/webhook-contracts.md §Twenty Opportunity"
+  },
+  "tags": [
+    {
+      "name": "phase-15",
+      "id": "phase-15"
+    },
+    {
+      "name": "shared-subworkflow",
+      "id": "shared-subworkflow"
+    },
+    {
+      "name": "twenty-crm",
+      "id": "twenty-crm"
+    }
+  ]
+}

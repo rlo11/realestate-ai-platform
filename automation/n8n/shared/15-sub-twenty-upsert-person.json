@@ -1,0 +1,426 @@
+{
+  "name": "15-sub-twenty-upsert-person",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "name",
+              "type": "string"
+            },
+            {
+              "name": "phone_e164",
+              "type": "string"
+            },
+            {
+              "name": "email",
+              "type": "string"
+            },
+            {
+              "name": "development_interest",
+              "type": "array"
+            },
+            {
+              "name": "budget_range",
+              "type": "string"
+            },
+            {
+              "name": "buyer_type",
+              "type": "string"
+            },
+            {
+              "name": "nationality",
+              "type": "string"
+            },
+            {
+              "name": "timeline",
+              "type": "string"
+            },
+            {
+              "name": "lead_source",
+              "type": "string"
+            },
+            {
+              "name": "qualification_summary",
+              "type": "string"
+            },
+            {
+              "name": "ai_conversation_append",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "p2a6c2e0-0000-4000-8000-000000000001",
+      "name": "When called by another workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        200,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Build Twenty DSL dedup filter: phone-first, email-second (the design notes \"Contact Dedup Strategy\").\n// Wire-keys VERIFIED via live GET (webhook-contracts.md, Plan 15-01, 2026-04-23):\n//   whatsappNumber is a PHONES composite → MUST filter on the sub-field primaryPhoneNumber\n//   (plain whatsappNumber[eq]:... returns 400 \"Sub field eq not found for composite type: PHONES\").\n//   emails.primaryEmail path for email dedup.\n// Per Pitfall 1 (the design notes): Twenty DSL is filter=field[op]:value (the documented bracket-param-style syntax from other REST APIs returns HTTP 400 on Twenty).\n// SECURITY: Filter DSL Injection mitigation — validate phone and email BEFORE string interpolation.\n//   A specially crafted email containing \", , ( ) [ ] or backslash could break DSL syntax and either\n//   (a) match unintended Person records or (b) trigger a Twenty 400 that exposes internal structure.\n//   Validation guarantees no DSL metacharacters reach the interpolated filter string.\nconst phone = $json.phone_e164 || '';\nconst email = ($json.email || '').toLowerCase();\nconst WHATSAPP_PATH = 'whatsappNumber.primaryPhoneNumber';\n\n// Input validation: reject any phone/email containing DSL metacharacters.\nconst phoneValid = !phone || /^\\+?[0-9]+$/.test(phone);\nconst emailValid = !email || (/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$/.test(email) && !/[\"(),\\[\\]\\\\]/.test(email));\nif (!phoneValid || !emailValid) {\n  // Fail-safe: skip dedup lookup rather than risk a malformed/injected filter.\n  return [{ json: { ...$json, filter: null, skip: true, dedup_lookup_skipped: true } }];\n}\n\n// Twenty's PHONES composite SPLITS E.164 on write (callingCode \"+52\" + number \"19985550123\"),\n// so the dedup compare must use the national number — the full E.164 never matches the stored\n// value (3x duplicate Juan Pérez caught in Plan 15-06 smoke, 2026-06-12).\nfunction nationalNumber(p) {\n  const KNOWN_CCS = ['+52', '+1'];  // target markets: MX, US/CA — extend when new markets open\n  for (const cc of KNOWN_CCS) {\n    if (p.startsWith(cc)) return p.slice(cc.length);\n  }\n  return p.replace(/^\\+/, '');\n}\nconst phoneNat = phone ? nationalNumber(phone) : '';\n\nlet filter;\nif (phone && email) {\n  filter = `or(${WHATSAPP_PATH}[eq]:\"${phoneNat}\",emails.primaryEmail[eq]:\"${email}\")`;\n} else if (phone) {\n  filter = `${WHATSAPP_PATH}[eq]:\"${phoneNat}\"`;\n} else if (email) {\n  filter = `emails.primaryEmail[eq]:\"${email}\"`;\n} else {\n  // No identifier — caller should not reach us, but fail-safe: emit skip flag\n  return [{ json: { ...$json, filter: null, skip: true } }];\n}\nreturn [{ json: { ...$json, filter } }];\n"
+      },
+      "id": "p2a6c2e0-0000-4000-8000-000000000002",
+      "name": "build dedup filter",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://100.64.0.20:3000/rest/people",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filter",
+              "value": "={{ $json.filter }}"
+            },
+            {
+              "name": "limit",
+              "value": "1"
+            },
+            {
+              "name": "depth",
+              "value": "1"
+            }
+          ]
+        },
+        "sendBody": false,
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false,
+              "neverError": false
+            }
+          }
+        }
+      },
+      "id": "p2a6c2e0-0000-4000-8000-000000000003",
+      "name": "GET /rest/people dedup",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        680,
+        400
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GZzorrXgJAmhnYN3",
+          "name": "Twenty CRM API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "match-found",
+              "leftValue": "={{ ($json.data && $json.data.people ? $json.data.people.length : 0) }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "p2a6c2e0-0000-4000-8000-000000000004",
+      "name": "match found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        920,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Build PATCH body. All wire-keys camelCase, all select-option values UPPER_SNAKE per webhook-contracts.md.\n// qualification_summary + ai_conversation_summary are RICH_TEXT composites: { blocknote, markdown }.\n// ai_conversation_summary is append-only (timestamped new-session entry on every re-handoff).\nconst existing = ($node[\"GET /rest/people dedup\"].json.data && $node[\"GET /rest/people dedup\"].json.data.people && $node[\"GET /rest/people dedup\"].json.data.people[0]) || {};\nconst inp = $node[\"build dedup filter\"].json;\n\nconst fullName = (inp.name || '').trim();\nconst firstName = fullName.split(' ')[0] || '';\nconst lastName = fullName.split(' ').slice(1).join(' ') || '';\n\nconst priorMd = (existing.aiConversationSummary && existing.aiConversationSummary.markdown) || '';\nconst appendMd = inp.ai_conversation_append\n  ? `${priorMd ? priorMd + '\\n\\n' : ''}[${new Date().toISOString()} — updated from previous session]\\n${inp.ai_conversation_append}`\n  : priorMd;\n\nconst body = {\n  name: { firstName, lastName },\n  emails: {\n    primaryEmail: inp.email || '',\n    additionalEmails: (existing.emails && existing.emails.additionalEmails) || []\n  },\n  phones: {\n    primaryPhoneNumber: inp.phone_e164 || '',\n    primaryPhoneCountryCode: 'MX',\n    primaryPhoneCallingCode: '+52',\n    additionalPhones: (existing.phones && existing.phones.additionalPhones) || []\n  },\n  whatsappNumber: {\n    primaryPhoneNumber: inp.phone_e164 || '',\n    primaryPhoneCountryCode: 'MX',\n    primaryPhoneCallingCode: '+52',\n    additionalPhones: []\n  },\n  developmentInterest: Array.isArray(inp.development_interest) ? inp.development_interest : [],\n  budgetRange: inp.budget_range || 'UNKNOWN',\n  buyerType: inp.buyer_type || 'UNKNOWN',\n  nationality: inp.nationality || 'UNKNOWN',\n  timeline: inp.timeline || 'UNKNOWN',\n  leadSource: inp.lead_source || 'OTHER',\n  qualificationSummary: {\n    blocknote: null,\n    markdown: inp.qualification_summary || ''\n  },\n  aiConversationSummary: {\n    blocknote: null,\n    markdown: appendMd\n  }\n};\n\nreturn [{ json: { _patch_body: body, _person_id: existing.id, _previous_fields: existing } }];\n"
+      },
+      "id": "p2a6c2e0-0000-4000-8000-000000000005",
+      "name": "build PATCH body",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1180,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=http://100.64.0.20:3000/rest/people/{{ $json._person_id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json._patch_body) }}",
+        "options": {}
+      },
+      "id": "p2a6c2e0-0000-4000-8000-000000000006",
+      "name": "PATCH /rest/people/{id}",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1420,
+        260
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GZzorrXgJAmhnYN3",
+          "name": "Twenty CRM API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Build POST body for net-new Person. Same camelCase wire-keys + composites as PATCH,\n// plus leadScore=0 (only set on create) and empty aiConversationSummary composite.\nconst inp = $node[\"build dedup filter\"].json;\nconst fullName = (inp.name || '').trim();\nconst firstName = fullName.split(' ')[0] || '';\nconst lastName = fullName.split(' ').slice(1).join(' ') || '';\n\nconst body = {\n  name: { firstName, lastName },\n  emails: {\n    primaryEmail: inp.email || '',\n    additionalEmails: []\n  },\n  phones: {\n    primaryPhoneNumber: inp.phone_e164 || '',\n    primaryPhoneCountryCode: 'MX',\n    primaryPhoneCallingCode: '+52',\n    additionalPhones: []\n  },\n  whatsappNumber: {\n    primaryPhoneNumber: inp.phone_e164 || '',\n    primaryPhoneCountryCode: 'MX',\n    primaryPhoneCallingCode: '+52',\n    additionalPhones: []\n  },\n  developmentInterest: Array.isArray(inp.development_interest) ? inp.development_interest : [],\n  budgetRange: inp.budget_range || 'UNKNOWN',\n  buyerType: inp.buyer_type || 'UNKNOWN',\n  nationality: inp.nationality || 'UNKNOWN',\n  timeline: inp.timeline || 'UNKNOWN',\n  leadSource: inp.lead_source || 'OTHER',\n  leadScore: 0,\n  qualificationSummary: {\n    blocknote: null,\n    markdown: inp.qualification_summary || ''\n  },\n  aiConversationSummary: {\n    blocknote: null,\n    markdown: ''\n  }\n};\nreturn [{ json: { _post_body: body } }];\n"
+      },
+      "id": "p2a6c2e0-0000-4000-8000-000000000007",
+      "name": "build POST body",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1180,
+        540
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://100.64.0.20:3000/rest/people",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json._post_body) }}",
+        "options": {}
+      },
+      "id": "p2a6c2e0-0000-4000-8000-000000000008",
+      "name": "POST /rest/people",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1420,
+        540
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "GZzorrXgJAmhnYN3",
+          "name": "Twenty CRM API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Shape PATCH output → canonical contract { person_id, created, previous_fields }\nconst body = $json.data || $json;\nconst person = (body && body.updatePerson) || (body && body.person) || body;\nconst previousFields = $node[\"build PATCH body\"].json._previous_fields || {};\nreturn [{ json: { person_id: person.id, created: false, previous_fields: previousFields } }];\n"
+      },
+      "id": "p2a6c2e0-0000-4000-8000-000000000009",
+      "name": "shape PATCH output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1660,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Shape POST output → canonical contract\nconst body = $json.data || $json;\nconst person = (body && body.createPerson) || (body && body.person) || body;\nreturn [{ json: { person_id: person.id, created: true, previous_fields: {} } }];\n"
+      },
+      "id": "p2a6c2e0-0000-4000-8000-000000000010",
+      "name": "shape POST output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1660,
+        540
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "append"
+      },
+      "id": "p2a6c2e0-0000-4000-8000-000000000011",
+      "name": "combine branches",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2.1,
+      "position": [
+        1900,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "When called by another workflow": {
+      "main": [
+        [
+          {
+            "node": "build dedup filter",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "build dedup filter": {
+      "main": [
+        [
+          {
+            "node": "GET /rest/people dedup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET /rest/people dedup": {
+      "main": [
+        [
+          {
+            "node": "match found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "match found?": {
+      "main": [
+        [
+          {
+            "node": "build PATCH body",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "build POST body",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "build PATCH body": {
+      "main": [
+        [
+          {
+            "node": "PATCH /rest/people/{id}",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PATCH /rest/people/{id}": {
+      "main": [
+        [
+          {
+            "node": "shape PATCH output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "build POST body": {
+      "main": [
+        [
+          {
+            "node": "POST /rest/people",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST /rest/people": {
+      "main": [
+        [
+          {
+            "node": "shape POST output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "shape PATCH output": {
+      "main": [
+        [
+          {
+            "node": "combine branches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "shape POST output": {
+      "main": [
+        [
+          {
+            "node": "combine branches",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "errorWorkflow": ""
+  },
+  "active": false,
+  "versionId": "15-02-twenty-upsert-person-v2",
+  "id": "15-sub-twenty-upsert-person",
+  "meta": {
+    "templateId": "marea-phase15-shared",
+    "description": "Twenty Person upsert. Phone-first / email-second dedup via Twenty DSL filter on whatsappNumber.primaryPhoneNumber (PHONES composite sub-field), then PATCH existing or POST new. All wire-keys camelCase, all select-option values UPPER_SNAKE per webhook-contracts.md 2026-04-23 live capture. Returns {person_id, created, previous_fields}. Set Workflow Settings → Error Workflow = 15-dead-letter after Plan 15-06 lands.",
+    "wireKeyReference": "automation/docs/webhook-contracts.md §Twenty Person"
+  },
+  "tags": [
+    {
+      "name": "phase-15",
+      "id": "phase-15"
+    },
+    {
+      "name": "shared-subworkflow",
+      "id": "shared-subworkflow"
+    },
+    {
+      "name": "twenty-crm",
+      "id": "twenty-crm"
+    }
+  ]
+}

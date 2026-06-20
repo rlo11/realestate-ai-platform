@@ -1,0 +1,702 @@
+{
+  "name": "15-auto-04-voice-to-lead",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "retell-call-analyzed",
+        "responseMode": "responseNode",
+        "authentication": "none",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "a4c0f0e0-0000-4000-8000-000000000001",
+      "name": "POST /webhook/retell-call-analyzed",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        220,
+        420
+      ],
+      "webhookId": "15-auto-04-retell-call-analyzed"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"ok\",\n  \"workflow\": \"15-auto-04-voice-to-lead\"\n}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "a4c0f0e0-0000-4000-8000-000000000002",
+      "name": "200 accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Retell signature verification. Pitfall 9 + Example 8 from the design notes.\n//\n// Header format: x-retell-signature: v={ms_timestamp},d={hmac_sha256_hex}\n// HMAC over: raw_body + ms_timestamp using RETELL_API_KEY (5-min skew window).\n//\n// vm2 sandbox blocks require('crypto'), so this uses the Web Crypto API\n// (globalThis.crypto.subtle) which is in the Code-node global scope on n8n v2.12+.\n//\n// Enforcement default: ON (fail-closed) per security review HIGH finding — webhook is\n// publicly exposed at /webhook/retell-call-analyzed, so unsigned POSTs MUST be rejected\n// by default to prevent forged-payload Twenty CRM pollution. To run smoke tests without\n// a real Retell secret, explicitly set RETELL_SIGNATURE_ENFORCE=0 in the n8n env block\n// of docker/docker-compose.yml. Phase 17 leaves the var unset (or sets to '1') —\n// either way, fail-closed in production. Runbook 15-06.md §3/§5 (updated polarity).\n\nfunction readEnv(key) {\n  try { return $env[key]; } catch (e) { return undefined; }\n}\n\nconst enforce = readEnv('RETELL_SIGNATURE_ENFORCE') !== '0';\nconst secret = readEnv('RETELL_API_KEY') || '';\n\nconst headers = ($json && $json.headers) || ($input.first() && $input.first().json && $input.first().json.headers) || {};\nconst header = headers['x-retell-signature'] || headers['X-Retell-Signature'] || '';\nconst body = ($json && $json.body && typeof $json.body === 'object') ? $json.body : $json;\n\nfunction passthrough(status) {\n  return [{ json: { ...body, signature_status: status } }];\n}\n\nif (!header) {\n  if (enforce) throw new Error('Retell signature: missing x-retell-signature header');\n  return passthrough('missing_header_skipped');\n}\n\nconst parts = header.split(',');\nconst timestampMs = parseInt(((parts[0] || '').split('=')[1] || '0'), 10);\nconst digest = ((parts[1] || '').split('=')[1] || '').trim();\n\nlet rawBody = '';\ntry {\n  if ($binary && $binary.data && $binary.data.data) {\n    rawBody = Buffer.from($binary.data.data, $binary.data.encoding || 'base64').toString('utf8');\n  } else if ($json && $json.body) {\n    rawBody = JSON.stringify($json.body);\n  } else {\n    rawBody = JSON.stringify($json);\n  }\n} catch (e) {\n  rawBody = JSON.stringify($json.body || $json);\n}\n\nif (Date.now() - timestampMs > 5 * 60 * 1000) {\n  if (enforce) throw new Error('Retell signature: timestamp skew > 5min');\n}\n\nif (!secret) {\n  if (enforce) throw new Error('Retell signature: RETELL_API_KEY not configured');\n  return passthrough('unverified_scaffold');\n}\n\n// Web Crypto HMAC-SHA256 (vm2-safe, no require()).\nlet valid = false;\ntry {\n  const enc = new TextEncoder();\n  const key = await crypto.subtle.importKey(\n    'raw', enc.encode(secret),\n    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']\n  );\n  const sigBuf = await crypto.subtle.sign('HMAC', key, enc.encode(rawBody + timestampMs));\n  const expected = Array.from(new Uint8Array(sigBuf))\n    .map(b => b.toString(16).padStart(2, '0')).join('');\n  // Constant-time compare.\n  if (expected.length === digest.length) {\n    let diff = 0;\n    for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ digest.charCodeAt(i);\n    valid = diff === 0;\n  }\n} catch (e) {\n  valid = false;\n}\n\nif (!valid && enforce) throw new Error('Retell signature: mismatch');\n\nreturn [{ json: { ...body, signature_status: valid ? 'verified' : 'unverified_scaffold' } }];\n"
+      },
+      "id": "a4c0f0e0-0000-4000-8000-000000000003",
+      "name": "signature verification (scaffold)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "is-call-analyzed",
+              "leftValue": "={{ $json.event }}",
+              "rightValue": "call_analyzed",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a4c0f0e0-0000-4000-8000-000000000004",
+      "name": "event == call_analyzed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        900,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "values": {
+          "boolean": [
+            {
+              "name": "ignored",
+              "value": true
+            }
+          ],
+          "string": [
+            {
+              "name": "reason",
+              "value": "not_call_analyzed"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "a4c0f0e0-0000-4000-8000-000000000005",
+      "name": "ignored (not_call_analyzed)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        260
+      ],
+      "notes": "Records ignored=true,reason=not_call_analyzed in the n8n execution log. The 200 response was already sent by 'Respond to Webhook' upstream, so this branch simply terminates the async continuation."
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Build idempotency key from call_id, dedup against workflow static data, then shape the\n// sub_person_input contract for the shared 15-sub-twenty-upsert-person sub-workflow.\n//\n// Retell retries up to 3x on 5xx/timeout (Pitfall 10 in the design notes). Idempotency key\n// `retell-${call_id}` short-circuits duplicate Twenty writes from the same call. Static-data\n// store is identical pattern to AUTO-01; 24h TTL.\n//\n// custom_analysis_data fields are Retell agent-defined (configured in Phase 17). For the\n// scaffold we read whatever the fixture/agent emits and map best-effort to UPPER_SNAKE\n// wire-values per webhook-contracts.md §Twenty Person SELECT options.\n//\n// lead_source is always 'VOICE_CALL' (UPPER_SNAKE wire-value, not the display label).\n\nconst call = $json.call || {};\nconst analysis = call.call_analysis || {};\nconst custom = analysis.custom_analysis_data || {};\nconst signature_status = $json.signature_status || 'unknown';\n\nconst callId = call.call_id || '';\nif (!callId) {\n  return [{ json: { skip: true, reason: 'missing_call_id' } }];\n}\nconst idempotencyKey = `retell-${callId}`;\n\n// Workflow static-data dedup with 24h TTL\nconst wf = $getWorkflowStaticData('global');\nwf.seen_call_ids = wf.seen_call_ids || {};\nconst now = Date.now();\nconst TTL_MS = 24 * 3600 * 1000;\nfor (const k of Object.keys(wf.seen_call_ids)) {\n  if (now - wf.seen_call_ids[k] > TTL_MS) delete wf.seen_call_ids[k];\n}\nif (wf.seen_call_ids[idempotencyKey]) {\n  return [{\n    json: {\n      skip: true,\n      reason: 'duplicate_call_id',\n      idempotency_key: idempotencyKey,\n      duplicate_seen_at: new Date(wf.seen_call_ids[idempotencyKey]).toISOString()\n    }\n  }];\n}\nwf.seen_call_ids[idempotencyKey] = now;\n\n// Map free-text custom_analysis_data fields → UPPER_SNAKE wire-values.\n// Same logic shape as AUTO-01 validate node so behavior is consistent across channels.\nfunction devArray(raw) {\n  if (!raw) return [];\n  const s = String(raw).toLowerCase();\n  if ((s.includes('both') || s.includes('ambos')) && !s.includes('marea') && !s.includes('selva')) {\n    return ['MAREA_33', 'SELVA_36'];\n  }\n  const out = [];\n  if (s.includes('marea') || s.includes('33')) out.push('MAREA_33');\n  if (s.includes('selva') || s.includes('36')) out.push('SELVA_36');\n  return out;\n}\nfunction budgetBucket(raw) {\n  if (!raw) return 'UNKNOWN';\n  const s = String(raw).toLowerCase().replace(/[\\s,]/g, '');\n  if (s.includes('under') || s.includes('menos') || /<\\$?2\\d\\d/.test(s)) return 'UNDER_250K';\n  if (/2\\d\\dk?[-\\u2013to]+5\\d\\dk?/.test(s) || /\\$2\\d\\d.*\\$5/.test(s) || /250.*500/.test(s)) return 'RANGE_250K_500K';\n  if (/5\\d\\dk?[-\\u2013to]+1m/.test(s) || /\\$5\\d\\d.*\\$1m/.test(s) || /500.*1m/.test(s) || /500.*1000/.test(s)) return 'RANGE_500K_1M';\n  if (s.includes('over') || s.includes('mas') || s.includes('m\\u00e1s') || /\\$?1m\\+/.test(s) || />1m/.test(s) || />1000/.test(s)) return 'OVER_1M';\n  return 'UNKNOWN';\n}\nfunction nationalityWire(raw) {\n  if (!raw) return 'UNKNOWN';\n  const s = String(raw).toLowerCase();\n  if (s.includes('mexic')) return 'MEXICAN';\n  if (s.includes('us') || s.includes('american') || s.includes('estadoun')) return 'US';\n  if (s.includes('canad')) return 'CANADIAN';\n  if (s.includes('europ')) return 'EUROPEAN';\n  if (s === 'other' || s.includes('otro')) return 'OTHER';\n  return 'UNKNOWN';\n}\nfunction timelineWire(raw) {\n  if (!raw) return 'UNKNOWN';\n  const s = String(raw).toLowerCase().replace(/[\\s]/g, '');\n  if (s.includes('immediate') || /<3/.test(s) || s.includes('inmediato')) return 'IMMEDIATE';\n  if (s.includes('near') || /3-6/.test(s) || /3\\u20136/.test(s) || s.includes('cercano')) return 'NEAR_TERM';\n  if (s.includes('mid') || /6-12/.test(s) || /6\\u201312/.test(s) || s.includes('medio')) return 'MID_TERM';\n  if (s.includes('long') || /12\\+/.test(s) || /12mo/.test(s) || s.includes('largo')) return 'LONG_TERM';\n  return 'UNKNOWN';\n}\n\nconst transcript = call.transcript || '';\nconst summary = analysis.call_summary || '(no summary)';\nconst sentiment = analysis.user_sentiment || 'unknown';\nconst direction = call.direction || 'unknown';\nconst fromNumber = call.from_number || '';\n\nconst qualification_summary =\n  `**Voice Call Analyzed** (Retell)\\n\\n` +\n  `**Call ID:** ${callId}\\n` +\n  `**From:** ${fromNumber}\\n` +\n  `**Direction:** ${direction}\\n\\n` +\n  `**Summary:** ${summary}\\n\\n` +\n  `**Sentiment:** ${sentiment}\\n\\n` +\n  `**Transcript (excerpt):** ${transcript.slice(0, 500)}`;\n\nconst occurred_at = call.end_timestamp\n  ? new Date(call.end_timestamp).toISOString()\n  : new Date().toISOString();\n\nreturn [{\n  json: {\n    skip: false,\n    idempotency_key: idempotencyKey,\n    call_id: callId,\n    transcript,\n    sentiment,\n    summary,\n    occurred_at,\n    signature_status,\n    sub_person_input: {\n      name: custom.name || 'Voice Caller',\n      phone: fromNumber,\n      phone_e164: '',\n      email: custom.email || '',\n      development_interest: devArray(custom.development_interest),\n      budget_range: budgetBucket(custom.budget_range),\n      buyer_type: 'UNKNOWN',\n      nationality: nationalityWire(custom.nationality),\n      timeline: timelineWire(custom.timeline),\n      lead_source: 'VOICE_CALL',\n      qualification_summary,\n      ai_conversation_append: ''\n    }\n  }\n}];\n"
+      },
+      "id": "a4c0f0e0-0000-4000-8000-000000000006",
+      "name": "build idempotency key + shape sub input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1140,
+        580
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "is-duplicate",
+              "leftValue": "={{ $json.skip }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a4c0f0e0-0000-4000-8000-000000000007",
+      "name": "duplicate? short-circuit",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1380,
+        580
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "a4c0f0e0-0000-4000-8000-000000000008",
+      "name": "skip duplicate (NoOp)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1620,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "as0mKJcfWDLkm8cI",
+          "mode": "list",
+          "cachedResultName": "15-sub-phone-normalize"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "phone": "={{ $json.sub_person_input.phone }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "phone",
+              "displayName": "phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "a4c0f0e0-0000-4000-8000-000000000009",
+      "name": "Execute Workflow: 15-sub-phone-normalize",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1620,
+        720
+      ],
+      "notes": "Calls 15-sub-phone-normalize (live ID as0mKJcfWDLkm8cI hardcoded — clean import, no post-import wiring needed)."
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Merge phone_e164 from sub-phone-normalize back into the upstream sub_person_input.\nconst upstream = $('build idempotency key + shape sub input').first().json;\nconst phone_e164 = ($json && $json.phone_e164) || '';\nconst sub_person_input = {\n  ...upstream.sub_person_input,\n  phone_e164\n};\nreturn [{\n  json: {\n    ...upstream,\n    sub_person_input,\n    name: sub_person_input.name,\n    phone: sub_person_input.phone,\n    phone_e164: sub_person_input.phone_e164,\n    email: sub_person_input.email,\n    development_interest: sub_person_input.development_interest,\n    budget_range: sub_person_input.budget_range,\n    buyer_type: sub_person_input.buyer_type,\n    nationality: sub_person_input.nationality,\n    timeline: sub_person_input.timeline,\n    lead_source: sub_person_input.lead_source,\n    qualification_summary: sub_person_input.qualification_summary,\n    ai_conversation_append: sub_person_input.ai_conversation_append\n  }\n}];\n"
+      },
+      "id": "a4c0f0e0-0000-4000-8000-000000000010",
+      "name": "merge phone_e164 back",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1860,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "OjEBXptNcSyhiAqx",
+          "mode": "list",
+          "cachedResultName": "15-sub-twenty-upsert-person"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "name": "={{ $json.name }}",
+            "phone_e164": "={{ $json.phone_e164 }}",
+            "email": "={{ $json.email }}",
+            "development_interest": "={{ $json.development_interest }}",
+            "budget_range": "={{ $json.budget_range }}",
+            "buyer_type": "={{ $json.buyer_type }}",
+            "nationality": "={{ $json.nationality }}",
+            "timeline": "={{ $json.timeline }}",
+            "lead_source": "={{ $json.lead_source }}",
+            "qualification_summary": "={{ $json.qualification_summary }}",
+            "ai_conversation_append": "={{ $json.ai_conversation_append }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "phone_e164",
+              "displayName": "phone_e164",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "email",
+              "displayName": "email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "development_interest",
+              "displayName": "development_interest",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "array"
+            },
+            {
+              "id": "budget_range",
+              "displayName": "budget_range",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "buyer_type",
+              "displayName": "buyer_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "nationality",
+              "displayName": "nationality",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "timeline",
+              "displayName": "timeline",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "lead_source",
+              "displayName": "lead_source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "qualification_summary",
+              "displayName": "qualification_summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "ai_conversation_append",
+              "displayName": "ai_conversation_append",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "a4c0f0e0-0000-4000-8000-000000000011",
+      "name": "Execute Workflow: 15-sub-twenty-upsert-person",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2100,
+        720
+      ],
+      "notes": "Calls 15-sub-twenty-upsert-person (live ID OjEBXptNcSyhiAqx hardcoded — clean import, no post-import wiring needed)."
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Shape input for 15-sub-twenty-upsert-opportunity. person_id comes from upsert-person output.\nconst person_id = ($json && $json.person_id) || '';\nif (!person_id) {\n  throw new Error('AUTO-04: upsert-person did not return person_id');\n}\nconst upstream = $('build idempotency key + shape sub input').first().json;\nconst sub = upstream.sub_person_input;\n\nconst upsert_person_result = {\n  person_id,\n  created: !!($json && $json.created),\n  previous_fields: ($json && $json.previous_fields) || {}\n};\n\nreturn [{\n  json: {\n    person_id,\n    development_interest: sub.development_interest,\n    budget_range: sub.budget_range,\n    name: sub.name,\n    _upsert_person_result: upsert_person_result,\n    _call_log: {\n      call_id: upstream.call_id,\n      transcript: upstream.transcript,\n      sentiment: upstream.sentiment,\n      summary: upstream.summary,\n      occurred_at: upstream.occurred_at,\n      signature_status: upstream.signature_status\n    }\n  }\n}];\n"
+      },
+      "id": "a4c0f0e0-0000-4000-8000-000000000012",
+      "name": "shape opportunity input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2340,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "SUh1YQy9UhQf8iqv",
+          "mode": "list",
+          "cachedResultName": "15-sub-twenty-upsert-opportunity"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "person_id": "={{ $json.person_id }}",
+            "development_interest": "={{ $json.development_interest }}",
+            "budget_range": "={{ $json.budget_range }}",
+            "name": "={{ $json.name }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "person_id",
+              "displayName": "person_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "development_interest",
+              "displayName": "development_interest",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "array"
+            },
+            {
+              "id": "budget_range",
+              "displayName": "budget_range",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "a4c0f0e0-0000-4000-8000-000000000013",
+      "name": "Execute Workflow: 15-sub-twenty-upsert-opportunity",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2580,
+        720
+      ],
+      "notes": "Calls 15-sub-twenty-upsert-opportunity (live ID SUh1YQy9UhQf8iqv hardcoded — clean import, no post-import wiring needed)."
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Carry upstream call-log fields onto $json so the subsequent HTTP Request node can read them.\nconst opportunity_result = $json || {};\nconst upstream = $('shape opportunity input').first().json;\nconst log = upstream._call_log || {};\nconst person_result = upstream._upsert_person_result || {};\nreturn [{\n  json: {\n    person_id: person_result.person_id || null,\n    person_created: !!person_result.created,\n    opportunity_id: opportunity_result.opportunity_id || null,\n    opportunity_action: opportunity_result.action || null,\n    call_id: log.call_id || '',\n    transcript: log.transcript || '',\n    sentiment: log.sentiment || '',\n    summary: log.summary || '',\n    occurred_at: log.occurred_at || new Date().toISOString(),\n    signature_status: log.signature_status || 'unknown'\n  }\n}];\n"
+      },
+      "id": "a4c0f0e0-0000-4000-8000-000000000014",
+      "name": "shape call_log payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2820,
+        720
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://pocketbase:8090/api/collections/call_logs/records",
+        "authentication": "none",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ call_id: $json.call_id, transcript: $json.transcript, sentiment: $json.sentiment, summary: $json.summary, occurred_at: $json.occurred_at }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": false,
+              "neverError": false
+            }
+          }
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.POCKETBASE_ADMIN_TOKEN }}"
+            }
+          ]
+        }
+      },
+      "id": "a4c0f0e0-0000-4000-8000-000000000015",
+      "name": "POST PocketBase call_log",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3060,
+        720
+      ],
+      "notes": "Auth via env var POCKETBASE_ADMIN_TOKEN (same pattern as RETELL_API_KEY from Phase 17). The n8n container must have POCKETBASE_ADMIN_TOKEN set in its env (docker-compose.yml env block); obtain a long-lived admin token via POST /api/collections/_superusers/auth-with-password against PocketBase. No n8n UI credential creation required — this node binds the Authorization header at runtime. If the live call_logs collection has a 'lead' relation field, set it to person_id only after schema audit (see runbook 15-06.md)."
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Final shape: { call_id, person_id, opportunity_id, call_log_id, signature_status }.\nconst pb = $json || {};\nconst upstream = $('shape call_log payload').first().json;\nreturn [{\n  json: {\n    status: 'ok',\n    workflow: '15-auto-04-voice-to-lead',\n    call_id: upstream.call_id || '',\n    person_id: upstream.person_id || null,\n    opportunity_id: upstream.opportunity_id || null,\n    opportunity_action: upstream.opportunity_action || null,\n    call_log_id: pb.id || null,\n    signature_status: upstream.signature_status || 'unknown'\n  }\n}];\n"
+      },
+      "id": "a4c0f0e0-0000-4000-8000-000000000016",
+      "name": "shape final output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        720
+      ]
+    }
+  ],
+  "connections": {
+    "POST /webhook/retell-call-analyzed": {
+      "main": [
+        [
+          {
+            "node": "200 accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "200 accepted": {
+      "main": [
+        [
+          {
+            "node": "signature verification (scaffold)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "signature verification (scaffold)": {
+      "main": [
+        [
+          {
+            "node": "event == call_analyzed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "event == call_analyzed?": {
+      "main": [
+        [
+          {
+            "node": "build idempotency key + shape sub input",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "ignored (not_call_analyzed)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "build idempotency key + shape sub input": {
+      "main": [
+        [
+          {
+            "node": "duplicate? short-circuit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "duplicate? short-circuit": {
+      "main": [
+        [
+          {
+            "node": "skip duplicate (NoOp)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Execute Workflow: 15-sub-phone-normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Workflow: 15-sub-phone-normalize": {
+      "main": [
+        [
+          {
+            "node": "merge phone_e164 back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "merge phone_e164 back": {
+      "main": [
+        [
+          {
+            "node": "Execute Workflow: 15-sub-twenty-upsert-person",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Workflow: 15-sub-twenty-upsert-person": {
+      "main": [
+        [
+          {
+            "node": "shape opportunity input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "shape opportunity input": {
+      "main": [
+        [
+          {
+            "node": "Execute Workflow: 15-sub-twenty-upsert-opportunity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Workflow: 15-sub-twenty-upsert-opportunity": {
+      "main": [
+        [
+          {
+            "node": "shape call_log payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "shape call_log payload": {
+      "main": [
+        [
+          {
+            "node": "POST PocketBase call_log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST PocketBase call_log": {
+      "main": [
+        [
+          {
+            "node": "shape final output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "errorWorkflow": "Kpj27INP105RBTyb",
+    "timezone": "America/Cancun"
+  },
+  "active": false,
+  "versionId": "15-06-auto-04-voice-to-lead-v1",
+  "id": "15-auto-04-voice-to-lead",
+  "meta": {
+    "templateId": "marea-phase15-primary",
+    "description": "AUTO-04 Voice-to-lead SCAFFOLD. Phase 15 ships the live webhook endpoint; Phase 17 activates Retell to POST here. Flow: webhook /retell-call-analyzed -> 200 immediately (Pitfall 10) -> signature verify (env-gated via RETELL_SIGNATURE_ENFORCE; scaffold default permits unverified) -> event == call_analyzed filter only (Pitfall 9: subscribe to the analyzed event only; the lifecycle-pre and lifecycle-post events from Retell are not handled here) -> idempotency dedup via static-data on call_id (24h TTL) -> phone normalize -> Twenty Person upsert -> Twenty Opportunity upsert -> POST PocketBase call_logs record -> final shape. lead_source fixed to 'VOICE_CALL' (UPPER_SNAKE wire-value per webhook-contracts.md). Error Workflow setting bound to 15-dead-letter (placeholder ID replaced during import).",
+    "wireKeyReference": "automation/docs/webhook-contracts.md §Retell post-call envelope, §leadSource (SELECT)",
+    "subWorkflowReferences": [
+      "15-sub-phone-normalize",
+      "15-sub-twenty-upsert-person",
+      "15-sub-twenty-upsert-opportunity",
+      "15-dead-letter"
+    ],
+    "hardcodedSubWorkflowIds": {
+      "15-sub-phone-normalize": "as0mKJcfWDLkm8cI",
+      "15-sub-twenty-upsert-person": "OjEBXptNcSyhiAqx",
+      "15-sub-twenty-upsert-opportunity": "SUh1YQy9UhQf8iqv",
+      "15-dead-letter": "Kpj27INP105RBTyb"
+    }
+  },
+  "tags": [
+    {
+      "name": "phase-15",
+      "id": "phase-15"
+    },
+    {
+      "name": "primary-workflow",
+      "id": "primary-workflow"
+    },
+    {
+      "name": "voice",
+      "id": "voice"
+    },
+    {
+      "name": "twenty-crm",
+      "id": "twenty-crm"
+    }
+  ]
+}

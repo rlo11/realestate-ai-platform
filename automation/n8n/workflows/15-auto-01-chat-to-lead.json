@@ -1,0 +1,620 @@
+{
+  "name": "15-auto-01-chat-to-lead",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "bot-handoff",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": false
+        }
+      },
+      "id": "a1c0f0e0-0000-4000-8000-000000000001",
+      "name": "POST /webhook/bot-handoff",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        220,
+        420
+      ],
+      "webhookId": "15-auto-01-bot-handoff"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\n  \"status\": \"accepted\",\n  \"workflow\": \"15-auto-01-chat-to-lead\"\n}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "a1c0f0e0-0000-4000-8000-000000000002",
+      "name": "200 accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// AUTO-01 envelope validation + channel map + idempotency dedup + sub-workflow input shaping.\n//\n// IMPORTANT \u2014 wire-values, NOT display labels:\n//   automation/docs/webhook-contracts.md (live GET 2026-04-23) confirms Twenty SELECT options\n//   are UPPER_SNAKE wire-values, not the Phase 14 display labels. The shared sub-workflow\n//   15-sub-twenty-upsert-person passes its inputs straight into Twenty PATCH/POST bodies with\n//   no further translation, so we MUST emit UPPER_SNAKE here.\n//\n// Display-label \u2192 wire-value mapping (kept in comments for reviewer cross-check):\n//   inbox_id=1 \u2192 'Web Chat'    \u2192 'WEB_CHAT'\n//   inbox_id=2 \u2192 'WhatsApp'    \u2192 'WHATSAPP'\n//   Marea 33                    \u2192 'MAREA_33'\n//   Selva 36                \u2192 'SELVA_36'\n//   Under $250K                \u2192 'UNDER_250K'\n//   $250K\u2013$500K                \u2192 'RANGE_250K_500K'\n//   $500K\u2013$1M                  \u2192 'RANGE_500K_1M'\n//   Over $1M                   \u2192 'OVER_1M'\n//\n// The fixture envelope at bot-handler/tests/fixtures/envelope-web-chat.json uses display labels\n// (LEAD_DATA is free text from the LLM), so this node is the single translation boundary\n// from human-readable LLM output to Twenty UPPER_SNAKE wire-values.\n\nconst items = $input.all();\nif (!items.length) {\n  throw new Error('AUTO-01: no input item \u2014 webhook body missing');\n}\n// Webhook items wrap the raw body under .body when responseMode='responseNode' is paired with a\n// later branch; the trigger emits the parsed JSON directly when raw body is off. Handle both.\nconst raw = items[0].json;\nconst env = raw && raw.body ? raw.body : raw;\n\nif (!env || !env.lead_data || !env.conversation_id || !env.idempotency_key) {\n  throw new Error('AUTO-01: invalid envelope \u2014 missing lead_data / conversation_id / idempotency_key');\n}\n\n// Channel identification per the design notes \u00a7\"Channel Identification\".\n// Emit UPPER_SNAKE wire-values per webhook-contracts.md \u00a7\"leadSource (SELECT)\".\n// inbox_id=1 \u2192 'Web Chat' / WEB_CHAT, inbox_id=2 \u2192 'WhatsApp' / WHATSAPP.\nconst INBOX_TO_SOURCE = { 1: 'WEB_CHAT', 2: 'WHATSAPP' };\nconst lead_source = INBOX_TO_SOURCE[env.inbox_id] || 'OTHER';\n\n// Idempotency check via workflow static data (Pattern 3 in the design notes).\nconst wf = $getWorkflowStaticData('global');\nconst seen = wf.idempotency_keys || {};\nconst now = Date.now();\nconst TTL_MS = 24 * 3600 * 1000;\nfor (const k of Object.keys(seen)) {\n  if (now - seen[k] > TTL_MS) delete seen[k];\n}\nwf.idempotency_keys = seen;\n\nif (seen[env.idempotency_key]) {\n  return [{\n    json: {\n      ...env,\n      lead_source,\n      skip: true,\n      reason: 'duplicate_idempotency_key',\n      duplicate_seen_at: new Date(seen[env.idempotency_key]).toISOString()\n    }\n  }];\n}\n\n// budget_range bucket from free LLM string \u2192 UPPER_SNAKE wire-value.\n// Per webhook-contracts.md \u00a7\"budgetRange (SELECT)\":\n//   UNDER_250K \u00b7 RANGE_250K_500K \u00b7 RANGE_500K_1M \u00b7 OVER_1M \u00b7 UNKNOWN\nfunction budgetBucket(rawBudget) {\n  if (!rawBudget) return 'UNKNOWN';\n  const s = String(rawBudget).toLowerCase().replace(/[\\s,]/g, '');\n  if (s.includes('under') || s.includes('menos') || /<\\$?2\\d\\d/.test(s)) return 'UNDER_250K';\n  // Match $250-500 / 250k-500k / $250K\u2013$500K (en dash also handled by stripping)\n  if (/2\\d\\dk?[-\u2013to]+5\\d\\dk?/.test(s) || /\\$2\\d\\d.*\\$5/.test(s) || /250.*500/.test(s)) return 'RANGE_250K_500K';\n  if (/5\\d\\dk?[-\u2013to]+1m/.test(s) || /\\$5\\d\\d.*\\$1m/.test(s) || /500.*1m/.test(s) || /500.*1000/.test(s)) return 'RANGE_500K_1M';\n  if (s.includes('over') || s.includes('mas') || s.includes('m\u00e1s') || /\\$?1m\\+/.test(s) || />1m/.test(s) || />1000/.test(s)) return 'OVER_1M';\n  return 'UNKNOWN';\n}\n\n// development_interest free string \u2192 MULTI_SELECT array of UPPER_SNAKE wire-values.\n// Per webhook-contracts.md \u00a7\"developmentInterest (MULTI_SELECT)\":\n//   MAREA_33 (display 'Marea 33'), SELVA_36 (display 'Selva 36')\nfunction devArray(rawDev) {\n  if (!rawDev) return [];\n  const s = String(rawDev).toLowerCase();\n  const out = [];\n  // Order matters: detect 'both/ambos' before deciding\n  if ((s.includes('both') || s.includes('ambos')) && !s.includes('marea') && !s.includes('selva')) {\n    return ['MAREA_33', 'SELVA_36'];\n  }\n  if (s.includes('marea') || s.includes('33')) out.push('MAREA_33');\n  if (s.includes('selva') || s.includes('36')) out.push('SELVA_36');\n  return out;\n}\n\n// buyer_type / nationality / timeline come from LLM as free strings. Map to UPPER_SNAKE wire-values\n// where we can; fall back to UNKNOWN. The shared sub-workflow already defaults missing values to\n// 'UNKNOWN', but mapping here gives us provenance.\nfunction buyerTypeWire(raw) {\n  if (!raw) return 'UNKNOWN';\n  const s = String(raw).toLowerCase();\n  if (s.includes('invest')) return 'INVESTOR';\n  if (s.includes('primary') || s.includes('principal')) return 'PRIMARY_RESIDENCE';\n  if (s.includes('vacation') || s.includes('second') || s.includes('vacacion')) return 'VACATION_HOME';\n  return 'UNKNOWN';\n}\nfunction nationalityWire(raw) {\n  if (!raw) return 'UNKNOWN';\n  const s = String(raw).toLowerCase();\n  if (s.includes('mexic')) return 'MEXICAN';\n  if (s.includes('us') || s.includes('american') || s.includes('estadoun')) return 'US';\n  if (s.includes('canad')) return 'CANADIAN';\n  if (s.includes('europ')) return 'EUROPEAN';\n  if (s === 'other' || s.includes('otro')) return 'OTHER';\n  return 'UNKNOWN';\n}\nfunction timelineWire(raw) {\n  if (!raw) return 'UNKNOWN';\n  const s = String(raw).toLowerCase().replace(/[\\s]/g, '');\n  if (s.includes('immediate') || /<3/.test(s) || s.includes('inmediato')) return 'IMMEDIATE';\n  if (s.includes('near') || /3-6/.test(s) || /3\u20136/.test(s) || s.includes('cercano')) return 'NEAR_TERM';\n  if (s.includes('mid') || /6-12/.test(s) || /6\u201312/.test(s) || s.includes('medio')) return 'MID_TERM';\n  if (s.includes('long') || /12\\+/.test(s) || /12mo/.test(s) || s.includes('largo')) return 'LONG_TERM';\n  return 'UNKNOWN';\n}\n\nconst ld = env.lead_data;\n\nreturn [{\n  json: {\n    // Carry the original envelope through for downstream reference\n    _envelope: env,\n    idempotency_key: env.idempotency_key,\n    conversation_id: env.conversation_id,\n    account_id: env.account_id,\n    inbox_id: env.inbox_id,\n    lead_source,\n    skip: false,\n    // Shape for sub-workflows. phone_e164 is filled in by the next phone-normalize step;\n    // we pass phone (raw LLM-extracted) into that sub-workflow first.\n    sub_person_input: {\n      name: ld.name || '',\n      phone: ld.phone || '',\n      phone_e164: '',\n      email: ld.email || '',\n      development_interest: devArray(ld.development_interest),\n      budget_range: budgetBucket(ld.budget),\n      buyer_type: buyerTypeWire(ld.buyer_type),\n      nationality: nationalityWire(ld.nationality),\n      timeline: timelineWire(ld.timeline),\n      lead_source,\n      qualification_summary: env.private_note_text || '',\n      ai_conversation_append: ''\n    }\n  }\n}];\n"
+      },
+      "id": "a1c0f0e0-0000-4000-8000-000000000003",
+      "name": "validate + channel map + idempotency check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "is-duplicate",
+              "leftValue": "={{ $json.skip }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "a1c0f0e0-0000-4000-8000-000000000004",
+      "name": "duplicate? short-circuit",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        900,
+        420
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "a1c0f0e0-0000-4000-8000-000000000005",
+      "name": "skip duplicate (NoOp)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1140,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "as0mKJcfWDLkm8cI",
+          "mode": "list",
+          "cachedResultName": "15-sub-phone-normalize"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "phone": "={{ $json.sub_person_input.phone }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "phone",
+              "displayName": "phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "a1c0f0e0-0000-4000-8000-000000000006",
+      "name": "Execute Workflow: 15-sub-phone-normalize",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1140,
+        580
+      ],
+      "notes": "Calls 15-sub-phone-normalize. Replace placeholder workflowId with the live n8n workflow ID after import (see automation/docs/n8n-import-runbook.md \u00a74 and automation/docs/n8n-import-runbook/15-04.md \u00a7Workflow ID Mapping)."
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Merge phone_e164 from sub-phone-normalize back into sub_person_input.\n// The Execute Workflow node returns [{ phone_e164: '+52...' }]; the upstream context\n// (validate node's output) is reachable via $('validate + channel map + idempotency check').\nconst upstream = $('validate + channel map + idempotency check').first().json;\nconst phone_e164 = ($json && $json.phone_e164) || '';\n\nconst sub_person_input = {\n  ...upstream.sub_person_input,\n  phone_e164\n};\n\nreturn [{\n  json: {\n    ...upstream,\n    sub_person_input,\n    // Provide flattened keys at top-level for the next Execute Workflow node mapping convenience\n    name: sub_person_input.name,\n    phone: sub_person_input.phone,\n    phone_e164: sub_person_input.phone_e164,\n    email: sub_person_input.email,\n    development_interest: sub_person_input.development_interest,\n    budget_range: sub_person_input.budget_range,\n    buyer_type: sub_person_input.buyer_type,\n    nationality: sub_person_input.nationality,\n    timeline: sub_person_input.timeline,\n    qualification_summary: sub_person_input.qualification_summary,\n    ai_conversation_append: sub_person_input.ai_conversation_append\n  }\n}];\n"
+      },
+      "id": "a1c0f0e0-0000-4000-8000-000000000007",
+      "name": "merge phone_e164 back",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1380,
+        580
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "OjEBXptNcSyhiAqx",
+          "mode": "list",
+          "cachedResultName": "15-sub-twenty-upsert-person"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "name": "={{ $json.name }}",
+            "phone_e164": "={{ $json.phone_e164 }}",
+            "email": "={{ $json.email }}",
+            "development_interest": "={{ $json.development_interest }}",
+            "budget_range": "={{ $json.budget_range }}",
+            "buyer_type": "={{ $json.buyer_type }}",
+            "nationality": "={{ $json.nationality }}",
+            "timeline": "={{ $json.timeline }}",
+            "lead_source": "={{ $json.lead_source }}",
+            "qualification_summary": "={{ $json.qualification_summary }}",
+            "ai_conversation_append": "={{ $json.ai_conversation_append }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "phone_e164",
+              "displayName": "phone_e164",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "email",
+              "displayName": "email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "development_interest",
+              "displayName": "development_interest",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "array"
+            },
+            {
+              "id": "budget_range",
+              "displayName": "budget_range",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "buyer_type",
+              "displayName": "buyer_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "nationality",
+              "displayName": "nationality",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "timeline",
+              "displayName": "timeline",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "lead_source",
+              "displayName": "lead_source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "qualification_summary",
+              "displayName": "qualification_summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "ai_conversation_append",
+              "displayName": "ai_conversation_append",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "a1c0f0e0-0000-4000-8000-000000000008",
+      "name": "Execute Workflow: 15-sub-twenty-upsert-person",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1620,
+        580
+      ],
+      "notes": "Calls 15-sub-twenty-upsert-person. Replace placeholder workflowId with the live n8n workflow ID after import."
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Shape input for 15-sub-twenty-upsert-opportunity.\n// Sub-workflow expects { person_id, development_interest[], budget_range, name }.\n// person_id comes from upstream upsert-person output; the rest from the validate node.\nconst person_id = ($json && $json.person_id) || '';\nif (!person_id) {\n  throw new Error('AUTO-01: upsert-person did not return person_id');\n}\nconst upstream = $('validate + channel map + idempotency check').first().json;\nconst sub = upstream.sub_person_input;\n\n// Capture intermediate Person upsert metadata for the idempotency-record step at the end\nconst upsert_person_result = {\n  person_id,\n  created: !!($json && $json.created),\n  previous_fields: ($json && $json.previous_fields) || {}\n};\n\nreturn [{\n  json: {\n    person_id,\n    development_interest: sub.development_interest,\n    budget_range: sub.budget_range,\n    name: sub.name,\n    _upsert_person_result: upsert_person_result\n  }\n}];\n"
+      },
+      "id": "a1c0f0e0-0000-4000-8000-000000000009",
+      "name": "shape opportunity input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1860,
+        580
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "SUh1YQy9UhQf8iqv",
+          "mode": "list",
+          "cachedResultName": "15-sub-twenty-upsert-opportunity"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "person_id": "={{ $json.person_id }}",
+            "development_interest": "={{ $json.development_interest }}",
+            "budget_range": "={{ $json.budget_range }}",
+            "name": "={{ $json.name }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "person_id",
+              "displayName": "person_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "development_interest",
+              "displayName": "development_interest",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "array"
+            },
+            {
+              "id": "budget_range",
+              "displayName": "budget_range",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "a1c0f0e0-0000-4000-8000-000000000010",
+      "name": "Execute Workflow: 15-sub-twenty-upsert-opportunity",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2100,
+        580
+      ],
+      "notes": "Calls 15-sub-twenty-upsert-opportunity. Replace placeholder workflowId with the live n8n workflow ID after import."
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Record idempotency_key in workflow static data so that a duplicate envelope arriving in\n// the next 24h short-circuits at the 'duplicate? short-circuit' If node.\n// Per Pattern 3 (the design notes): n8n workflow static data is the chosen idempotency store\n// for AUTO-01 (per-workflow TTL, no extra infra). Plan 15-06 may migrate to a PocketBase\n// auto_idempotency_keys collection if dead-letter audits show key drift across n8n restarts.\nconst wf = $getWorkflowStaticData('global');\nif (!wf.idempotency_keys) wf.idempotency_keys = {};\nconst validate_node = $('validate + channel map + idempotency check').first().json;\nconst idempotency_key = validate_node.idempotency_key;\nwf.idempotency_keys[idempotency_key] = Date.now();\n\nconst opportunity_result = $json || {};\nconst person_result = ($('shape opportunity input').first().json && $('shape opportunity input').first().json._upsert_person_result) || {};\n\nreturn [{\n  json: {\n    status: 'ok',\n    workflow: '15-auto-01-chat-to-lead',\n    idempotency_key,\n    idempotency_stored: true,\n    person_id: person_result.person_id || null,\n    person_created: !!person_result.created,\n    opportunity_id: opportunity_result.opportunity_id || null,\n    opportunity_action: opportunity_result.action || null,\n    lead_source: validate_node.lead_source\n  }\n}];\n"
+      },
+      "id": "a1c0f0e0-0000-4000-8000-000000000011",
+      "name": "record idempotency",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2340,
+        580
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "agXMzNNolHPzilhO",
+          "mode": "list",
+          "cachedResultName": "15-auto-02-handoff-alert"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "source": "={{ $('validate + channel map + idempotency check').first().json.lead_source }}",
+            "account_id": "={{ $('validate + channel map + idempotency check').first().json.account_id }}",
+            "conversation_id": "={{ $('validate + channel map + idempotency check').first().json.conversation_id }}",
+            "contact": "={{ { name: $('validate + channel map + idempotency check').first().json.sub_person_input.name, email: $('validate + channel map + idempotency check').first().json.sub_person_input.email, phone_e164: $('validate + channel map + idempotency check').first().json.sub_person_input.phone_e164 || $('merge phone_e164 back').first().json.phone_e164 } }}",
+            "summary_text": "={{ $('validate + channel map + idempotency check').first().json._envelope.private_note_text || $('validate + channel map + idempotency check').first().json.sub_person_input.qualification_summary }}",
+            "idempotency_key": "={{ $json.idempotency_key }}",
+            "lead_data": "={{ { name: $('validate + channel map + idempotency check').first().json.sub_person_input.name, phone: $('merge phone_e164 back').first().json.phone_e164 || $('validate + channel map + idempotency check').first().json.sub_person_input.phone, email: $('validate + channel map + idempotency check').first().json.sub_person_input.email, development_interest: $('validate + channel map + idempotency check').first().json.sub_person_input.development_interest, budget: $('validate + channel map + idempotency check').first().json.sub_person_input.budget_range, timeline: $('validate + channel map + idempotency check').first().json.sub_person_input.timeline } }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "source",
+              "displayName": "source",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "account_id",
+              "displayName": "account_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number"
+            },
+            {
+              "id": "conversation_id",
+              "displayName": "conversation_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number"
+            },
+            {
+              "id": "contact",
+              "displayName": "contact",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object"
+            },
+            {
+              "id": "summary_text",
+              "displayName": "summary_text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "idempotency_key",
+              "displayName": "idempotency_key",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            },
+            {
+              "id": "lead_data",
+              "displayName": "lead_data",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "object"
+            }
+          ]
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        2580,
+        580
+      ],
+      "id": "b2d1f1e1-1111-4111-9111-111111111012",
+      "name": "call AUTO-02 handoff-alert"
+    }
+  ],
+  "connections": {
+    "POST /webhook/bot-handoff": {
+      "main": [
+        [
+          {
+            "node": "200 accepted",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "200 accepted": {
+      "main": [
+        [
+          {
+            "node": "validate + channel map + idempotency check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "validate + channel map + idempotency check": {
+      "main": [
+        [
+          {
+            "node": "duplicate? short-circuit",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "duplicate? short-circuit": {
+      "main": [
+        [
+          {
+            "node": "skip duplicate (NoOp)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Execute Workflow: 15-sub-phone-normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Workflow: 15-sub-phone-normalize": {
+      "main": [
+        [
+          {
+            "node": "merge phone_e164 back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "merge phone_e164 back": {
+      "main": [
+        [
+          {
+            "node": "Execute Workflow: 15-sub-twenty-upsert-person",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Workflow: 15-sub-twenty-upsert-person": {
+      "main": [
+        [
+          {
+            "node": "shape opportunity input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "shape opportunity input": {
+      "main": [
+        [
+          {
+            "node": "Execute Workflow: 15-sub-twenty-upsert-opportunity",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Workflow: 15-sub-twenty-upsert-opportunity": {
+      "main": [
+        [
+          {
+            "node": "record idempotency",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "record idempotency": {
+      "main": [
+        [
+          {
+            "node": "call AUTO-02 handoff-alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "errorWorkflow": "",
+    "timezone": "America/Cancun"
+  },
+  "active": false,
+  "versionId": "15-04-auto-01-chat-to-lead-v1",
+  "id": "15-auto-01-chat-to-lead",
+  "meta": {
+    "templateId": "marea-phase15-primary",
+    "description": "AUTO-01 Chat-to-lead. Webhook /bot-handoff -> validate envelope + map inbox_id->lead_source (UPPER_SNAKE wire-values per webhook-contracts.md, e.g. WEB_CHAT, WHATSAPP) + idempotency dedup (workflow static data, 24h TTL) -> phone normalize sub -> Twenty Person upsert sub -> Twenty Opportunity upsert sub -> record idempotency_key. Display labels 'Web Chat' and 'WhatsApp' kept in inline mapping comments for cross-reference with the design notes, but emitted values are UPPER_SNAKE so the shared sub-workflows write valid Twenty SELECT options without further translation. Replace placeholder workflowId values in Execute Workflow nodes with live n8n IDs after import (see automation/docs/n8n-import-runbook/15-04.md \u00a7Workflow ID Mapping).",
+    "wireKeyReference": "automation/docs/webhook-contracts.md \u00a7Twenty Person, \u00a7leadSource (SELECT)",
+    "subWorkflowReferences": [
+      "15-sub-phone-normalize",
+      "15-sub-twenty-upsert-person",
+      "15-sub-twenty-upsert-opportunity"
+    ]
+  },
+  "tags": [
+    {
+      "name": "phase-15",
+      "id": "phase-15"
+    },
+    {
+      "name": "primary-workflow",
+      "id": "primary-workflow"
+    },
+    {
+      "name": "twenty-crm",
+      "id": "twenty-crm"
+    }
+  ]
+}

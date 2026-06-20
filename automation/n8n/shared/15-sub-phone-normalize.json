@@ -1,0 +1,75 @@
+{
+  "name": "15-sub-phone-normalize",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "phone",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "f1a6c1e0-0000-4000-8000-000000000001",
+      "name": "When called by another workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Port of lead-import/import-leads.py normalize_phone — MUST match that function's outputs\n// so the historical 140-lead import and runtime WhatsApp/web-chat leads dedup identically.\nfunction normalizePhone(raw) {\n  if (!raw) return '';\n  const cleaned = String(raw).replace(/[^\\d+]/g, '');\n  if (!cleaned) return '';\n  if (cleaned.startsWith('+')) return cleaned;\n  if (cleaned.length === 10) return '+52' + cleaned;\n  if (cleaned.length === 12 && cleaned.startsWith('52')) return '+' + cleaned;\n  if (cleaned.length === 11 && cleaned.startsWith('1')) return '+' + cleaned;\n  return cleaned;\n}\nreturn [{ json: { phone_e164: normalizePhone($json.phone) } }];\n"
+      },
+      "id": "f1a6c1e0-0000-4000-8000-000000000002",
+      "name": "normalize E.164",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "When called by another workflow": {
+      "main": [
+        [
+          {
+            "node": "normalize E.164",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "errorWorkflow": ""
+  },
+  "active": false,
+  "versionId": "15-02-phone-normalize-v1",
+  "id": "15-sub-phone-normalize",
+  "meta": {
+    "templateId": "marea-phase15-shared",
+    "description": "Phone string -> E.164 using proven lead-import/import-leads.py rules. Input: {phone}. Output: {phone_e164}."
+  },
+  "tags": [
+    {
+      "name": "phase-15",
+      "id": "phase-15"
+    },
+    {
+      "name": "shared-subworkflow",
+      "id": "shared-subworkflow"
+    }
+  ]
+}

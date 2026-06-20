@@ -1,0 +1,339 @@
+{
+  "name": "15-auto-03-contact-form",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "contact-form",
+        "responseMode": "responseNode",
+        "authentication": "none",
+        "options": {
+          "allowedOrigins": "https://marea-capital.example,https://www.marea-capital.example,https://marea-site.pages.dev"
+        }
+      },
+      "id": "c4a7c4e0-0000-4000-8000-000000000001",
+      "name": "POST /webhook/contact-form",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        220,
+        400
+      ],
+      "webhookId": "15-auto-03-contact-form"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Validate contact-form submission, run honeypot check, build sub_person_input.\n// Browser POST shape: bot-handler/tests/fixtures/contact-form-submission.json.\n// development_slug → developmentInterest UPPER_SNAKE wire-values per webhook-contracts.md \"Contact-form envelope\".\n// lead_source is always 'CONTACT_FORM' (UPPER_SNAKE wire-value, NOT the display label 'Contact Form').\n// Honeypot: silent accept on bot fill — return skip flag, primary path returns 200 OK without writing Twenty.\nconst body = ($json.body && typeof $json.body === 'object') ? $json.body : $json;\nconst errors = [];\n\nif (body.website && String(body.website).length > 0) {\n  return [{ json: { skip: true, honeypot_triggered: true } }];\n}\n\nif (!body.name || String(body.name).trim().length < 2) errors.push('name');\nif (!body.email || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(body.email)) errors.push('email');\nif (body.message && String(body.message).length > 2000) errors.push('message_too_long');\n\nif (errors.length > 0) {\n  throw new Error(`Validation failed: ${errors.join(',')}`);\n}\n\n// Browser radio values → Twenty UPPER_SNAKE multi-select wire-values.\n// Accept both compact (marea/selva) and hyphenated (marea-33/selva-36) slugs to be tolerant of\n// the existing public site markup (the public contact form uses marea-33 / selva-36).\nconst SLUG_MAP = {\n  'marea':       ['MAREA_33'],\n  'marea-33':      ['MAREA_33'],\n  'selva':      ['SELVA_36'],\n  'selva-36':  ['SELVA_36'],\n  'both':         ['MAREA_33', 'SELVA_36'],\n  '':             []\n};\nconst slug = String(body.development_slug || '').trim();\nconst development_interest = SLUG_MAP[slug] || [];\n\n// development display labels for qualification prose (UI-facing, mirror of upsert-opportunity mapping)\nconst devDisplay = { 'MAREA_33': 'Marea 33', 'SELVA_36': 'Selva 36' };\nconst devLabels = development_interest.map(d => devDisplay[d] || d);\n\nconst qualification_summary =\n  `**Contact Form Submission**\\n\\n` +\n  `**Name:** ${body.name}\\n` +\n  `**Email:** ${body.email}\\n` +\n  `**Phone:** ${body.phone || '---'}\\n` +\n  `**Development Interest:** ${devLabels.join(', ') || '(no especificado)'}\\n\\n` +\n  `**Message:**\\n${body.message || '(sin mensaje)'}\\n\\n` +\n  `**Consent given:** ${body.consent_timestamp || new Date().toISOString()}`;\n\nreturn [{\n  json: {\n    skip: false,\n    sub_person_input: {\n      name: String(body.name).trim(),\n      phone: body.phone || '',\n      email: String(body.email).toLowerCase().trim(),\n      development_interest,\n      budget_range: null,\n      buyer_type: null,\n      nationality: null,\n      timeline: null,\n      lead_source: 'CONTACT_FORM',\n      qualification_summary,\n      ai_conversation_append: null\n    }\n  }\n}];\n"
+      },
+      "id": "c4a7c4e0-0000-4000-8000-000000000002",
+      "name": "validate + sanitize + slug map",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "honeypot-check",
+              "leftValue": "={{ $json.skip }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "c4a7c4e0-0000-4000-8000-000000000003",
+      "name": "honeypot?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        700,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={\"status\":\"ok\"}",
+        "options": {}
+      },
+      "id": "c4a7c4e0-0000-4000-8000-000000000004",
+      "name": "200 silent accept (honeypot)",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        940,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "{{REPLACE_WITH_PHONE_NORMALIZE_ID}}",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "phone": "={{ $json.sub_person_input.phone }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "phone",
+              "displayName": "phone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "c4a7c4e0-0000-4000-8000-000000000005",
+      "name": "normalize phone",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        940,
+        540
+      ],
+      "notesInFlow": true,
+      "notes": "Re-link Workflow ID to live 15-sub-phone-normalize ID after Plan 15-02 import. See automation/docs/n8n-import-runbook/15-05.md."
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Inject normalized E.164 phone back into sub_person_input. Pull the original input from the\n// 'validate + sanitize + slug map' node (last full sub_person_input snapshot) and overwrite phone.\nconst original = $node[\"validate + sanitize + slug map\"].json.sub_person_input;\nconst phone_e164 = $json.phone_e164 || '';\nreturn [{\n  json: {\n    sub_person_input: {\n      ...original,\n      phone_e164,\n      phone: phone_e164\n    }\n  }\n}];\n"
+      },
+      "id": "c4a7c4e0-0000-4000-8000-000000000006",
+      "name": "merge normalized phone",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1180,
+        540
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "{{REPLACE_WITH_TWENTY_UPSERT_PERSON_ID}}",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "name": "={{ $json.sub_person_input.name }}",
+            "phone_e164": "={{ $json.sub_person_input.phone_e164 }}",
+            "email": "={{ $json.sub_person_input.email }}",
+            "development_interest": "={{ $json.sub_person_input.development_interest }}",
+            "budget_range": "={{ $json.sub_person_input.budget_range }}",
+            "buyer_type": "={{ $json.sub_person_input.buyer_type }}",
+            "nationality": "={{ $json.sub_person_input.nationality }}",
+            "timeline": "={{ $json.sub_person_input.timeline }}",
+            "lead_source": "={{ $json.sub_person_input.lead_source }}",
+            "qualification_summary": "={{ $json.sub_person_input.qualification_summary }}",
+            "ai_conversation_append": "={{ $json.sub_person_input.ai_conversation_append }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            { "id": "name",                   "displayName": "name",                   "type": "string", "required": false, "display": true, "defaultMatch": false, "canBeUsedToMatch": true },
+            { "id": "phone_e164",             "displayName": "phone_e164",             "type": "string", "required": false, "display": true, "defaultMatch": false, "canBeUsedToMatch": true },
+            { "id": "email",                  "displayName": "email",                  "type": "string", "required": false, "display": true, "defaultMatch": false, "canBeUsedToMatch": true },
+            { "id": "development_interest",   "displayName": "development_interest",   "type": "array",  "required": false, "display": true, "defaultMatch": false, "canBeUsedToMatch": true },
+            { "id": "budget_range",           "displayName": "budget_range",           "type": "string", "required": false, "display": true, "defaultMatch": false, "canBeUsedToMatch": true },
+            { "id": "buyer_type",             "displayName": "buyer_type",             "type": "string", "required": false, "display": true, "defaultMatch": false, "canBeUsedToMatch": true },
+            { "id": "nationality",            "displayName": "nationality",            "type": "string", "required": false, "display": true, "defaultMatch": false, "canBeUsedToMatch": true },
+            { "id": "timeline",               "displayName": "timeline",               "type": "string", "required": false, "display": true, "defaultMatch": false, "canBeUsedToMatch": true },
+            { "id": "lead_source",            "displayName": "lead_source",            "type": "string", "required": false, "display": true, "defaultMatch": false, "canBeUsedToMatch": true },
+            { "id": "qualification_summary", "displayName": "qualification_summary", "type": "string", "required": false, "display": true, "defaultMatch": false, "canBeUsedToMatch": true },
+            { "id": "ai_conversation_append","displayName": "ai_conversation_append","type": "string", "required": false, "display": true, "defaultMatch": false, "canBeUsedToMatch": true }
+          ]
+        },
+        "options": {}
+      },
+      "id": "c4a7c4e0-0000-4000-8000-000000000007",
+      "name": "Execute 15-sub-twenty-upsert-person",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1420,
+        540
+      ],
+      "notesInFlow": true,
+      "notes": "Re-link Workflow ID to live 15-sub-twenty-upsert-person ID after Plan 15-02 import. See automation/docs/n8n-import-runbook/15-05.md."
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Shape opportunity input from upserted Person. The sub-workflow returned\n// { person_id, created, previous_fields }; the original sub_person_input is on the validate node.\nconst person_id = $json.person_id;\nconst src = $node[\"validate + sanitize + slug map\"].json.sub_person_input;\nreturn [{\n  json: {\n    person_id,\n    development_interest: src.development_interest,\n    budget_range: src.budget_range || 'UNKNOWN',\n    name: src.name\n  }\n}];\n"
+      },
+      "id": "c4a7c4e0-0000-4000-8000-000000000008",
+      "name": "shape opportunity input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1660,
+        540
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "{{REPLACE_WITH_TWENTY_UPSERT_OPPORTUNITY_ID}}",
+          "mode": "id"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "person_id": "={{ $json.person_id }}",
+            "development_interest": "={{ $json.development_interest }}",
+            "budget_range": "={{ $json.budget_range }}",
+            "name": "={{ $json.name }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            { "id": "person_id",            "displayName": "person_id",            "type": "string", "required": false, "display": true, "defaultMatch": false, "canBeUsedToMatch": true },
+            { "id": "development_interest", "displayName": "development_interest", "type": "array",  "required": false, "display": true, "defaultMatch": false, "canBeUsedToMatch": true },
+            { "id": "budget_range",         "displayName": "budget_range",         "type": "string", "required": false, "display": true, "defaultMatch": false, "canBeUsedToMatch": true },
+            { "id": "name",                 "displayName": "name",                 "type": "string", "required": false, "display": true, "defaultMatch": false, "canBeUsedToMatch": true }
+          ]
+        },
+        "options": {}
+      },
+      "id": "c4a7c4e0-0000-4000-8000-000000000009",
+      "name": "Execute 15-sub-twenty-upsert-opportunity",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1900,
+        540
+      ],
+      "notesInFlow": true,
+      "notes": "Re-link Workflow ID to live 15-sub-twenty-upsert-opportunity ID after Plan 15-02 import. See automation/docs/n8n-import-runbook/15-05.md."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'ok', opportunity_id: $json.opportunity_id || '', action: $json.action || '' }) }}",
+        "options": {}
+      },
+      "id": "c4a7c4e0-0000-4000-8000-000000000010",
+      "name": "200 success",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        2160,
+        540
+      ]
+    }
+  ],
+  "connections": {
+    "POST /webhook/contact-form": {
+      "main": [
+        [
+          { "node": "validate + sanitize + slug map", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "validate + sanitize + slug map": {
+      "main": [
+        [
+          { "node": "honeypot?", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "honeypot?": {
+      "main": [
+        [
+          { "node": "200 silent accept (honeypot)", "type": "main", "index": 0 }
+        ],
+        [
+          { "node": "normalize phone", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "normalize phone": {
+      "main": [
+        [
+          { "node": "merge normalized phone", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "merge normalized phone": {
+      "main": [
+        [
+          { "node": "Execute 15-sub-twenty-upsert-person", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Execute 15-sub-twenty-upsert-person": {
+      "main": [
+        [
+          { "node": "shape opportunity input", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "shape opportunity input": {
+      "main": [
+        [
+          { "node": "Execute 15-sub-twenty-upsert-opportunity", "type": "main", "index": 0 }
+        ]
+      ]
+    },
+    "Execute 15-sub-twenty-upsert-opportunity": {
+      "main": [
+        [
+          { "node": "200 success", "type": "main", "index": 0 }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "errorWorkflow": ""
+  },
+  "active": false,
+  "versionId": "15-05-auto-03-contact-form-v1",
+  "id": "15-auto-03-contact-form",
+  "meta": {
+    "templateId": "marea-phase15-auto",
+    "description": "AUTO-03: public contact-form webhook → validate → honeypot → development_slug map (marea/marea-33 → MAREA_33; selva/selva-36 → SELVA_36; both → both) → Execute 15-sub-phone-normalize → Execute 15-sub-twenty-upsert-person → Execute 15-sub-twenty-upsert-opportunity. lead_source fixed to 'CONTACT_FORM' (UPPER_SNAKE wire-value per webhook-contracts.md). CORS allowedOrigins set on the Webhook trigger node — n8n auto-handles OPTIONS preflight for those origins. Replace placeholder Execute Workflow IDs with live IDs from automation/docs/n8n-import-runbook.md §4 after Plan 15-02 import; mapping documented in automation/docs/n8n-import-runbook/15-05.md.",
+    "wireKeyReference": "automation/docs/webhook-contracts.md §Contact-form envelope",
+    "placeholderIds": {
+      "REPLACE_WITH_PHONE_NORMALIZE_ID": "live ID of 15-sub-phone-normalize from runbook §4",
+      "REPLACE_WITH_TWENTY_UPSERT_PERSON_ID": "live ID of 15-sub-twenty-upsert-person from runbook §4",
+      "REPLACE_WITH_TWENTY_UPSERT_OPPORTUNITY_ID": "live ID of 15-sub-twenty-upsert-opportunity from runbook §4"
+    }
+  },
+  "tags": [
+    { "name": "phase-15",       "id": "phase-15" },
+    { "name": "primary-auto",   "id": "primary-auto" },
+    { "name": "contact-form",   "id": "contact-form" },
+    { "name": "twenty-crm",     "id": "twenty-crm" }
+  ]
+}

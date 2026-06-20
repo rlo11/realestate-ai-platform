@@ -1,0 +1,175 @@
+{
+  "name": "15-dead-letter",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "dl5f0e0e-0000-4000-8000-000000000001",
+      "name": "When any primary workflow errors",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        220,
+        420
+      ],
+      "notes": "n8n built-in Error Trigger. Fires when any workflow that has its Settings -> Error Workflow set to 15-dead-letter throws an unhandled error. Receives a payload of shape { execution: {id, url, retryOf, error}, workflow: {id, name}, node: {name, type}, ... }."
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Shape the alert summary + capture raw payload for durable replay.\n//\n// Per the design notes §\"Error Handling / Retry\": dead-letter records the failure to durable\n// storage, posts a Chatwoot @mention alert tagging Ops (MAREA partner / ops owner per\n// project_user_marea_partner memory), and surfaces enough context for manual replay.\n//\n// We persist the raw payload to n8n workflow static data (capped at 100 entries, FIFO\n// eviction). Plan 15-06 Open Question: a durable PocketBase auto_dead_letter collection\n// could be added later if static-data is found to drift across n8n restarts; the runbook\n// 15-06.md documents that follow-up.\n\nconst err = $json || {};\nconst execution = err.execution || {};\nconst workflow = err.workflow || {};\nconst node = err.node || {};\n\nconst workflowName = workflow.name || 'unknown-workflow';\nconst nodeName = node.name || 'unknown-node';\nconst executionId = execution.id || 'n/a';\nconst executionUrl = execution.url || '';\n\nlet errMsg = '';\nif (execution.error) {\n  errMsg = execution.error.message\n    || (typeof execution.error === 'string' ? execution.error : JSON.stringify(execution.error));\n} else if (err.error) {\n  errMsg = err.error.message\n    || (typeof err.error === 'string' ? err.error : JSON.stringify(err.error));\n} else {\n  errMsg = JSON.stringify(err).slice(0, 200);\n}\nerrMsg = String(errMsg).slice(0, 500);\n\nconst summary_text =\n  `[DEAD LETTER] Workflow \"${workflowName}\" failed at node \"${nodeName}\". ` +\n  `Error: ${errMsg}. Execution: ${executionId}` +\n  (executionUrl ? ` (${executionUrl})` : '') +\n  `. Check n8n execution log + replay raw payload manually.`;\n\nconst raw_payload = JSON.stringify(err).slice(0, 5000);\n\n// Persist to workflow static data (cap 100 entries).\nconst wf = $getWorkflowStaticData('global');\nwf.dead_letters = wf.dead_letters || [];\nwf.dead_letters.push({\n  at: new Date().toISOString(),\n  workflow_name: workflowName,\n  node_name: nodeName,\n  execution_id: executionId,\n  error_message: errMsg,\n  payload: raw_payload\n});\nif (wf.dead_letters.length > 100) {\n  wf.dead_letters.shift();\n}\n\n// account_id and conversation_id for the Chatwoot mention.\n// vm2 throws on $env access when the var is unset. Wrap each read so this — the error\n// workflow itself — never crashes its own alert pipeline. Runbook 15-06.md §7.2 says\n// the operator must add OPS_CONVERSATION_ID + CHATWOOT_ACCOUNT_ID to the n8n\n// service block of docker/docker-compose.yml; until that lands these fall back to 1.\nfunction readEnv(key, fallback) {\n  try {\n    const v = $env[key];\n    return (v === undefined || v === null || v === '') ? fallback : v;\n  } catch (e) {\n    return fallback;\n  }\n}\nconst conversation_id = parseInt(readEnv('OPS_CONVERSATION_ID', '1'), 10);\nconst account_id = parseInt(readEnv('CHATWOOT_ACCOUNT_ID', '1'), 10);\n\nreturn [{\n  json: {\n    account_id,\n    conversation_id,\n    summary_text,\n    raw_payload,\n    workflow_name: workflowName,\n    node_name: nodeName,\n    execution_id: executionId,\n    persisted: true,\n    dead_letter_count: wf.dead_letters.length\n  }\n}];\n"
+      },
+      "id": "dl5f0e0e-0000-4000-8000-000000000002",
+      "name": "shape alert + persist",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "0r8UkIKXSxB0U1o4",
+          "mode": "list",
+          "cachedResultName": "15-sub-chatwoot-mention-ops"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "account_id": "={{ $json.account_id }}",
+            "conversation_id": "={{ $json.conversation_id }}",
+            "summary_text": "={{ $json.summary_text }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "account_id",
+              "displayName": "account_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number"
+            },
+            {
+              "id": "conversation_id",
+              "displayName": "conversation_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number"
+            },
+            {
+              "id": "summary_text",
+              "displayName": "summary_text",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string"
+            }
+          ]
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "dl5f0e0e-0000-4000-8000-000000000003",
+      "name": "Execute Workflow: 15-sub-chatwoot-mention-ops",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        700,
+        420
+      ],
+      "notes": "Calls 15-sub-chatwoot-mention-ops (live ID 0r8UkIKXSxB0U1o4 hardcoded — the dead-letter variant created by Plan 15-02 Workflow D2; clean import, no post-import wiring needed)."
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Final confirmation output. The Chatwoot mention sub-workflow returns { message_id, mention_user_id }.\nconst alert = $('shape alert + persist').first().json;\nconst sub_result = $json || {};\nreturn [{\n  json: {\n    status: 'dead_letter_logged',\n    workflow_name: alert.workflow_name,\n    node_name: alert.node_name,\n    execution_id: alert.execution_id,\n    dead_letter_count: alert.dead_letter_count,\n    chatwoot_message_id: sub_result.message_id || null,\n    ops_user_id: sub_result.mention_user_id || null\n  }\n}];\n"
+      },
+      "id": "dl5f0e0e-0000-4000-8000-000000000004",
+      "name": "shape final output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        940,
+        420
+      ]
+    }
+  ],
+  "connections": {
+    "When any primary workflow errors": {
+      "main": [
+        [
+          {
+            "node": "shape alert + persist",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "shape alert + persist": {
+      "main": [
+        [
+          {
+            "node": "Execute Workflow: 15-sub-chatwoot-mention-ops",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Workflow: 15-sub-chatwoot-mention-ops": {
+      "main": [
+        [
+          {
+            "node": "shape final output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "errorWorkflow": "",
+    "timezone": "America/Cancun"
+  },
+  "active": false,
+  "versionId": "15-06-dead-letter-v1",
+  "id": "15-dead-letter",
+  "meta": {
+    "templateId": "marea-phase15-error",
+    "description": "Error workflow bound to all 4 primary workflows (15-auto-01..04) plus 15-chatwoot-status-audit. Fires via n8n's Error Trigger when any bound primary throws unhandled errors. Captures raw payload + error context to workflow static data (cap 100, FIFO eviction), then sends a Chatwoot @mention alert to Ops (the MAREA partner / ops owner per the design notes §Error Handling / Retry — Ops receives dead-letter alerts, NOT Sales Lead) via 15-sub-chatwoot-mention-ops. Operator MUST set OPS_CONVERSATION_ID env var on n8n service to point at a dedicated 'MAREA Ops' Chatwoot conversation; default 1 will silently misroute alerts.",
+    "subWorkflowReferences": [
+      "15-sub-chatwoot-mention-ops"
+    ],
+    "hardcodedSubWorkflowIds": {
+      "15-sub-chatwoot-mention-ops": "0r8UkIKXSxB0U1o4"
+    },
+    "envVars": {
+      "OPS_CONVERSATION_ID": "Chatwoot conversation_id for the dedicated MAREA Ops conversation that Ops owns (set on n8n service in docker-compose.yml during 15-06 import)",
+      "CHATWOOT_ACCOUNT_ID": "Chatwoot account_id (default 1 — only override if multi-tenant)"
+    }
+  },
+  "tags": [
+    {
+      "name": "phase-15",
+      "id": "phase-15"
+    },
+    {
+      "name": "dead-letter",
+      "id": "dead-letter"
+    },
+    {
+      "name": "error-flow",
+      "id": "error-flow"
+    }
+  ]
+}

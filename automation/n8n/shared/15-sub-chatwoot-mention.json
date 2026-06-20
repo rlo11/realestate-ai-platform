@@ -1,0 +1,149 @@
+{
+  "name": "15-sub-chatwoot-mention",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "account_id",
+              "type": "number"
+            },
+            {
+              "name": "conversation_id",
+              "type": "number"
+            },
+            {
+              "name": "summary_text",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "id": "c4a6c4e0-0000-4000-8000-000000000001",
+      "name": "When called by another workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Build Chatwoot prosemirror mention markdown.\n// Per Pitfall 2 (the design notes): Chatwoot's notification scan is regex on (mention://user/{id}/{name}),\n// NOT on @ characters. @Sales Lead alone will NOT fire a push — you MUST include the mention:// URI.\n// Per Pitfall 3: this sub-workflow MUST be called using a user API token (\"Chatwoot User API\"\n// credential) not the AgentBot token — AgentBot-authored mentions are filtered from push dispatch.\n//\n// SALES_LEAD_USER_ID is a workflow variable (Workflow Settings → Workflow Variables in n8n UI).\n// Runbook (automation/docs/n8n-import-runbook.md) documents how to fetch and set it.\nconst salesLeadId = $vars.SALES_LEAD_USER_ID;\nif (!salesLeadId) {\n  throw new Error('SALES_LEAD_USER_ID workflow variable not set — see automation/docs/n8n-import-runbook.md');\n}\nconst salesLeadDisplay = 'Sales Lead';\nconst encoded = encodeURIComponent(salesLeadDisplay);\nconst mentionLink = `[@${salesLeadDisplay}](mention://user/${salesLeadId}/${encoded})`;\nreturn [{ json: {\n  content: `${mentionLink} ${$json.summary_text}`,\n  account_id: $json.account_id,\n  conversation_id: $json.conversation_id,\n  mention_user_id: salesLeadId\n} }];\n"
+      },
+      "id": "c4a6c4e0-0000-4000-8000-000000000002",
+      "name": "build mention content",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://chatwoot-rails:3000/api/v1/accounts/{{ $json.account_id }}/conversations/{{ $json.conversation_id }}/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ content: $json.content, message_type: \"outgoing\", private: true }) }}",
+        "options": {}
+      },
+      "id": "c4a6c4e0-0000-4000-8000-000000000003",
+      "name": "POST private note",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        760,
+        300
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "Bm2mxFbHh2uf81lR",
+          "name": "Chatwoot User API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// Shape output to canonical contract.\nconst body = $json;\nreturn [{ json: {\n  message_id: body.id,\n  mention_user_id: $vars.SALES_LEAD_USER_ID\n} }];\n"
+      },
+      "id": "c4a6c4e0-0000-4000-8000-000000000004",
+      "name": "shape output",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1020,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "When called by another workflow": {
+      "main": [
+        [
+          {
+            "node": "build mention content",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "build mention content": {
+      "main": [
+        [
+          {
+            "node": "POST private note",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "POST private note": {
+      "main": [
+        [
+          {
+            "node": "shape output",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "errorWorkflow": ""
+  },
+  "active": false,
+  "versionId": "15-02-chatwoot-mention-v1",
+  "id": "15-sub-chatwoot-mention",
+  "meta": {
+    "templateId": "marea-phase15-shared",
+    "description": "Chatwoot @Sales Lead private-note mention that fires mobile push. Uses mention://user/{SALES_LEAD_USER_ID}/{display-name-url-encoded} markdown (Pitfall 2 enforcement). MUST use user API token via 'Chatwoot User API' credential — AgentBot token does NOT notify (Pitfall 3). Requires SALES_LEAD_USER_ID workflow variable. Returns {message_id, mention_user_id}."
+  },
+  "tags": [
+    {
+      "name": "phase-15",
+      "id": "phase-15"
+    },
+    {
+      "name": "shared-subworkflow",
+      "id": "shared-subworkflow"
+    },
+    {
+      "name": "chatwoot",
+      "id": "chatwoot"
+    }
+  ]
+}

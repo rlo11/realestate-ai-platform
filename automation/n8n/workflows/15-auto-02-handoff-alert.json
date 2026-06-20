@@ -1,0 +1,103 @@
+{
+  "name": "15-auto-02-handoff-alert",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "jsonExample",
+        "jsonExample": "{ \"source\": \"web_chat\", \"account_id\": 1, \"conversation_id\": 22, \"contact\": { \"name\": \"...\", \"email\": \"...\", \"phone_e164\": \"...\" }, \"summary_text\": \"...\", \"idempotency_key\": \"...\", \"lead_data\": { \"name\": \"Juan Pérez\", \"phone\": \"+529843000001\", \"email\": \"juan@example.com\", \"development_interest\": [\"MAREA_33\"], \"budget\": \"RANGE_250K_500K\", \"timeline\": \"NEAR_TERM\" } }"
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        220,
+        420
+      ],
+      "id": "a2c0f0e0-0000-4000-8000-000000000001",
+      "name": "When called by AUTO-01"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "// AUTO-02 — build Spanish-language alert summary for Sales Lead's mobile push.\n//\n// Subscribes to the SAME webhook path '/webhook/bot-handoff' as AUTO-01.\n// n8n delivers the same body to BOTH active workflows independently — neither blocks the other\n// (must_have #6: 'AUTO-01 failure does not block AUTO-02'). The shared sub-workflow\n// 15-sub-chatwoot-mention prepends the [@Sales Lead](mention://...) markdown so this node\n// only needs the human-readable summary text.\n//\n// Channel mapping mirrors AUTO-01 for consistent display labels in the alert.\n//   inbox_id=1 → 'Web Chat'   (UPPER_SNAKE wire-value: WEB_CHAT)\n//   inbox_id=2 → 'WhatsApp'   (UPPER_SNAKE wire-value: WHATSAPP)\n// Display labels are intentional here because this string surfaces in Sales Lead's mobile push\n// preview (Chatwoot truncates around ~120 chars) — keep it readable.\n\nconst items = $input.all();\nif (!items.length) {\n  throw new Error('AUTO-02: no input item — webhook body missing');\n}\nconst raw = items[0].json;\nconst env = raw && raw.body ? raw.body : raw;\n\nif (!env || !env.lead_data || !env.conversation_id) {\n  throw new Error('AUTO-02: invalid envelope — missing lead_data / conversation_id');\n}\n\nconst INBOX_TO_DISPLAY = { 1: 'Web Chat', 2: 'WhatsApp' };\nconst source = INBOX_TO_DISPLAY[env.inbox_id] || 'Web Chat';\n\nconst ld = env.lead_data || {};\nconst name      = ld.name && String(ld.name).trim() ? String(ld.name).trim() : 'Sin nombre';\nconst phone     = ld.phone && String(ld.phone).trim() ? String(ld.phone).trim() : '---';\nconst email     = ld.email && String(ld.email).trim() ? String(ld.email).trim() : '---';\nconst dev       = ld.development_interest && String(ld.development_interest).trim() ? String(ld.development_interest).trim() : '(no especificado)';\nconst budget    = ld.budget && String(ld.budget).trim() ? String(ld.budget).trim() : '(sin definir)';\nconst timeline  = ld.timeline && String(ld.timeline).trim() ? String(ld.timeline).trim() : '(sin definir)';\n\n// Alert template — first ~120 chars are the mobile push preview. Lead name + channel + interest\n// must fit before truncation. Phone/budget/timeline come after.\nconst summary_text = `Nuevo lead calificado (${source}): ${name} · Tel: ${phone} · Interes: ${dev} · Budget: ${budget} · Timeline: ${timeline}. Ver conversacion en Chatwoot.`;\n\nreturn [{\n  json: {\n    account_id: env.account_id,\n    conversation_id: env.conversation_id,\n    summary_text\n  }\n}];\n"
+      },
+      "id": "a2c0f0e0-0000-4000-8000-000000000003",
+      "name": "build Spanish summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "MimLXB3dnXyIuUG5",
+          "mode": "list",
+          "cachedResultName": "15-sub-chatwoot-mention"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "account_id": "={{ $json.account_id }}",
+            "conversation_id": "={{ $json.conversation_id }}",
+            "summary_text": "={{ $json.summary_text }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            { "id": "account_id",      "displayName": "account_id",      "required": false, "defaultMatch": false, "display": true, "type": "number" },
+            { "id": "conversation_id", "displayName": "conversation_id", "required": false, "defaultMatch": false, "display": true, "type": "number" },
+            { "id": "summary_text",    "displayName": "summary_text",    "required": false, "defaultMatch": false, "display": true, "type": "string" }
+          ]
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "a2c0f0e0-0000-4000-8000-000000000004",
+      "name": "Execute Workflow: 15-sub-chatwoot-mention",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        900,
+        420
+      ],
+      "notes": "Calls 15-sub-chatwoot-mention. The sub-workflow injects the @Sales Lead mention prosemirror markdown using its own user-token credential and SALES_LEAD_USER_ID workflow variable per Pitfall 2 + Pitfall 3 (the design notes) — see the sub-workflow JSON for the literal markdown template. Replace placeholder workflowId with the live n8n workflow ID after import (see automation/docs/n8n-import-runbook/15-04.md §Workflow ID Mapping)."
+    }
+  ],
+  "connections": {
+    "When called by AUTO-01": {
+      "main": [
+        [ { "node": "build Spanish summary", "type": "main", "index": 0 } ]
+      ]
+    },
+    "build Spanish summary": {
+      "main": [
+        [ { "node": "Execute Workflow: 15-sub-chatwoot-mention", "type": "main", "index": 0 } ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveExecutionProgress": true,
+    "saveManualExecutions": true,
+    "errorWorkflow": "",
+    "timezone": "America/Cancun"
+  },
+  "active": false,
+  "versionId": "15-04-auto-02-handoff-alert-v1",
+  "id": "15-auto-02-handoff-alert",
+  "meta": {
+    "templateId": "marea-phase15-primary",
+    "description": "AUTO-02 Handoff-alert. Subscribes to the same webhook /bot-handoff as AUTO-01 — n8n delivers to both, neither blocks the other. Builds Spanish-language alert summary preserving display labels (Web Chat / WhatsApp) for mobile push readability, then calls 15-sub-chatwoot-mention which prepends [@Sales Lead](mention://...) markdown using a Chatwoot user-token credential (Pitfall 3 — AgentBot tokens do NOT fire Sales Lead's notification). Replace placeholder workflowId in the Execute Workflow node with the live n8n ID after import.",
+    "subWorkflowReferences": [
+      "15-sub-chatwoot-mention"
+    ]
+  },
+  "tags": [
+    { "name": "phase-15",        "id": "phase-15" },
+    { "name": "primary-workflow","id": "primary-workflow" },
+    { "name": "chatwoot",        "id": "chatwoot" }
+  ]
+}
