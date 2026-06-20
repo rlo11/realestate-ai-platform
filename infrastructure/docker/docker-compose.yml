@@ -1,0 +1,329 @@
+# WARNING: Never use 'docker-compose down -v' -- it deletes all data volumes
+networks:
+  marea:
+    driver: bridge
+
+volumes:
+  pb_data:
+  caddy_data:
+  caddy_config:
+  n8n_data:
+  chatwoot_pg:
+  chatwoot_redis:
+  chatwoot_storage:
+  waha_sessions:
+  waha_media:
+  waha_redis:
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - marea
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  pocketbase:
+    build: ../pocketbase
+    restart: unless-stopped
+    environment:
+      - GOMEMLIMIT=256MiB
+      - PB_ENCRYPTION_KEY=${PB_ENCRYPTION_KEY}
+    command: ["/pb/pocketbase", "serve", "--http=0.0.0.0:8090", "--encryptionEnv=PB_ENCRYPTION_KEY"]
+    volumes:
+      - pb_data:/pb/pb_data
+    networks:
+      - marea
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8090/api/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 384M
+
+  n8n:
+    image: docker.n8n.io/n8nio/n8n
+    restart: unless-stopped
+    environment:
+      - N8N_HOST=auto.marea-capital.example
+      - N8N_PROTOCOL=https
+      - N8N_PORT=5678
+      - WEBHOOK_URL=https://auto.marea-capital.example/
+      - N8N_EDITOR_BASE_URL=https://auto.marea-capital.example
+      - N8N_PROXY_HOPS=1
+      - GENERIC_TIMEZONE=America/Cancun
+      - TZ=America/Cancun
+      - N8N_ENCRYPTION_KEY=${N8N_ENCRYPTION_KEY}
+      - EXECUTIONS_DATA_PRUNE=true
+      - EXECUTIONS_DATA_MAX_AGE=168
+      # n8n v2.0 flipped N8N_BLOCK_ENV_ACCESS_IN_NODE default to true, which makes $env
+      # silently return undefined inside Code nodes (they run in the task-runner process).
+      # Phase 15 Code nodes read RETELL_SIGNATURE_ENFORCE / OPS_CONVERSATION_ID /
+      # CHATWOOT_ACCOUNT_ID via $env — Code nodes cannot read n8n credentials, so env access
+      # is the only channel. Sole workflow author is the operator; risk accepted.
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+      # Plan 15-06 dead-letter alert routing (runbook §7.2). Default to 1 if .env doesn't override.
+      - OPS_CONVERSATION_ID=${OPS_CONVERSATION_ID:-1}
+      - CHATWOOT_ACCOUNT_ID=${CHATWOOT_ACCOUNT_ID:-1}
+      # AUTO-04 Retell signature verification gate. Empty/unset → fail-closed (production-safe).
+      # Set RETELL_SIGNATURE_ENFORCE=0 in .env for Phase 15-06 smoke tests (no real Retell secret).
+      - RETELL_SIGNATURE_ENFORCE=${RETELL_SIGNATURE_ENFORCE:-}
+      # AUTO-04 PocketBase admin token (Bearer) for "POST PocketBase call_log" node.
+      # Long-lived token from POST /api/collections/_superusers/auth-with-password (or service account).
+      # Required when AUTO-04 is activated; absence will cause 401/403 from PocketBase.
+      - POCKETBASE_ADMIN_TOKEN=${POCKETBASE_ADMIN_TOKEN:-}
+    volumes:
+      - n8n_data:/home/node/.n8n
+    networks:
+      - marea
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  chatwoot-postgres:
+    image: pgvector/pgvector:pg16
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=chatwoot
+      - POSTGRES_USER=chatwoot
+      - POSTGRES_PASSWORD=${CHATWOOT_POSTGRES_PASSWORD}
+    volumes:
+      - chatwoot_pg:/var/lib/postgresql/data
+    networks:
+      - marea
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U chatwoot -d chatwoot"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  chatwoot-redis:
+    image: redis:alpine
+    restart: unless-stopped
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - chatwoot_redis:/data
+    networks:
+      - marea
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 192M
+
+  chatwoot-rails:
+    image: chatwoot/chatwoot:v4.12.0
+    restart: unless-stopped
+    depends_on:
+      chatwoot-postgres:
+        condition: service_healthy
+      chatwoot-redis:
+        condition: service_healthy
+    entrypoint: docker/entrypoints/rails.sh
+    command: ["bundle", "exec", "rails", "s", "-p", "3000", "-b", "0.0.0.0"]
+    environment:
+      - RAILS_ENV=production
+      - NODE_ENV=production
+      - INSTALLATION_ENV=docker
+      - SECRET_KEY_BASE=${CHATWOOT_SECRET_KEY_BASE}
+      - FRONTEND_URL=https://chat.marea-capital.example
+      - DEFAULT_LOCALE=es
+      - FORCE_SSL=false
+      - ENABLE_ACCOUNT_SIGNUP=false
+      - POSTGRES_HOST=chatwoot-postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_DATABASE=chatwoot
+      - POSTGRES_USERNAME=chatwoot
+      - POSTGRES_PASSWORD=${CHATWOOT_POSTGRES_PASSWORD}
+      - REDIS_URL=redis://chatwoot-redis:6379
+      - ACTIVE_STORAGE_SERVICE=local
+      - RAILS_LOG_TO_STDOUT=true
+      - LOG_LEVEL=info
+      - LOG_SIZE=500
+      - SIDEKIQ_CONCURRENCY=2
+      - MAILER_SENDER_EMAIL=MAREA <info@marea-capital.example>
+    volumes:
+      - chatwoot_storage:/app/storage
+    networks:
+      - marea
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  chatwoot-sidekiq:
+    image: chatwoot/chatwoot:v4.12.0
+    restart: unless-stopped
+    depends_on:
+      chatwoot-postgres:
+        condition: service_healthy
+      chatwoot-redis:
+        condition: service_healthy
+    command: ["bundle", "exec", "sidekiq", "-C", "config/sidekiq.yml"]
+    environment:
+      - RAILS_ENV=production
+      - NODE_ENV=production
+      - INSTALLATION_ENV=docker
+      - SECRET_KEY_BASE=${CHATWOOT_SECRET_KEY_BASE}
+      - FRONTEND_URL=https://chat.marea-capital.example
+      - DEFAULT_LOCALE=es
+      - POSTGRES_HOST=chatwoot-postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_DATABASE=chatwoot
+      - POSTGRES_USERNAME=chatwoot
+      - POSTGRES_PASSWORD=${CHATWOOT_POSTGRES_PASSWORD}
+      - REDIS_URL=redis://chatwoot-redis:6379
+      - ACTIVE_STORAGE_SERVICE=local
+      - RAILS_LOG_TO_STDOUT=true
+      - LOG_LEVEL=info
+      - SIDEKIQ_CONCURRENCY=2
+    volumes:
+      - chatwoot_storage:/app/storage
+    networks:
+      - marea
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+
+  bot-handler:
+    build:
+      context: ../../services/bot-handler
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      - LLM_PROVIDER=${LLM_PROVIDER:-gemini}
+      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - CLAUDE_API_KEY=${CLAUDE_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - CHATWOOT_URL=http://chatwoot-rails:3000
+      - CHATWOOT_BOT_TOKEN=${CHATWOOT_BOT_TOKEN}
+      - CHATWOOT_USER_TOKEN=${CHATWOOT_USER_API_TOKEN}
+      - CHATWOOT_ACCOUNT_ID=${CHATWOOT_ACCOUNT_ID:-1}
+      - SYSTEM_PROMPT_PATH=/app/system-prompt.md
+      - WEBHOOK_SECRET=${WEBHOOK_SECRET:-}
+      - LOG_LEVEL=${BOT_LOG_LEVEL:-info}
+      - N8N_WEBHOOK_URL=${N8N_WEBHOOK_URL:-http://n8n:5678/webhook/bot-handoff}
+    networks:
+      - marea
+    depends_on:
+      chatwoot-rails:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import httpx; httpx.get('http://localhost:8000/health').raise_for_status()\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+
+  waha-redis:
+    image: redis:alpine
+    restart: unless-stopped
+    command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru"]
+    volumes:
+      - waha_redis:/data
+    networks:
+      - marea
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+
+  waha:
+    image: devlikeapro/waha-plus:noweb
+    restart: unless-stopped
+    environment:
+      - WHATSAPP_DEFAULT_ENGINE=NOWEB
+      - WHATSAPP_RESTART_ALL_SESSIONS=True
+      - WAHA_DASHBOARD_ENABLED=True
+      - WAHA_DASHBOARD_USERNAME=${WAHA_DASHBOARD_USERNAME:-admin}
+      - WAHA_DASHBOARD_PASSWORD=${WAHA_DASHBOARD_PASSWORD}
+      - WAHA_API_KEY=${WAHA_API_KEY}
+      - WAHA_API_KEY_PLAIN=${WAHA_API_KEY}
+      - WAHA_API_KEY_EXCLUDE_PATH=/ping,/api/chatwoot/webhook,/webhooks/chatwoot
+      - WAHA_BASE_URL=http://waha:3000
+      - WAHA_APPS_ENABLED=True
+      - WAHA_NOWEB_STORE_ENABLED=True
+      - WAHA_NOWEB_STORE_FULL_SYNC=True
+      - REDIS_URL=redis://waha-redis:6379
+      - WAHA_LOG_FORMAT=JSON
+      - WAHA_LOG_LEVEL=info
+      - WAHA_PRINT_QR=False
+      - WAHA_MEDIA_STORAGE=LOCAL
+      - WHATSAPP_FILES_FOLDER=/app/.media
+      - WHATSAPP_FILES_LIFETIME=1800
+    volumes:
+      - waha_sessions:/app/.sessions
+      - waha_media:/app/.media
+    networks:
+      - marea
+    depends_on:
+      waha-redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:3000/ping || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  chatwoot-migrate:
+    image: chatwoot/chatwoot:v4.12.0
+    depends_on:
+      chatwoot-postgres:
+        condition: service_healthy
+      chatwoot-redis:
+        condition: service_healthy
+    environment:
+      - RAILS_ENV=production
+      - SECRET_KEY_BASE=${CHATWOOT_SECRET_KEY_BASE}
+      - POSTGRES_HOST=chatwoot-postgres
+      - POSTGRES_PORT=5432
+      - POSTGRES_DATABASE=chatwoot
+      - POSTGRES_USERNAME=chatwoot
+      - POSTGRES_PASSWORD=${CHATWOOT_POSTGRES_PASSWORD}
+      - REDIS_URL=redis://chatwoot-redis:6379
+    command: ["bundle", "exec", "rails", "db:chatwoot_prepare"]
+    networks:
+      - marea
+    profiles:
+      - migrate

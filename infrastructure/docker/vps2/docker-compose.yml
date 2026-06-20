@@ -1,0 +1,151 @@
+name: twenty
+
+# MAREA overlay applied to Twenty CRM v2.0.0 upstream reference.
+# Upstream source: docker/vps2/.upstream-reference/v2.0.0-docker-compose.yml
+# Overlay changes tracked in the planning notes phase summary.
+
+services:
+  server:
+    image: twentycrm/twenty:${TAG:-v2.0.0}
+    volumes:
+      - server-local-data:/app/packages/twenty-server/.local-storage
+    ports:
+      - "100.64.0.20:3000:3000"
+    environment:
+      NODE_PORT: 3000
+      PG_DATABASE_URL: postgres://${PG_DATABASE_USER}:${PG_DATABASE_PASSWORD}@db:5432/default
+      SERVER_URL: https://crm.marea-capital.example
+      REDIS_URL: redis://redis:6379
+      STORAGE_TYPE: local
+      APP_SECRET: ${APP_SECRET}
+      IS_MULTIWORKSPACE_ENABLED: "false"
+
+      # Disabled integrations (explicit for audit; memory + attack-surface reduction)
+      MESSAGING_PROVIDER_GMAIL_ENABLED: "false"
+      CALENDAR_PROVIDER_GOOGLE_ENABLED: "false"
+      MESSAGING_PROVIDER_MICROSOFT_ENABLED: "false"
+      CALENDAR_PROVIDER_MICROSOFT_ENABLED: "false"
+      AUTH_GOOGLE_ENABLED: "false"
+      AUTH_MICROSOFT_ENABLED: "false"
+
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:3000/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          memory: 1536M
+    networks: [marea]
+    restart: always
+
+  worker:
+    image: twentycrm/twenty:${TAG:-v2.0.0}
+    volumes:
+      - server-local-data:/app/packages/twenty-server/.local-storage
+    command: ["yarn", "worker:prod"]
+    environment:
+      PG_DATABASE_URL: postgres://${PG_DATABASE_USER}:${PG_DATABASE_PASSWORD}@db:5432/default
+      SERVER_URL: https://crm.marea-capital.example
+      REDIS_URL: redis://redis:6379
+      STORAGE_TYPE: local
+      APP_SECRET: ${APP_SECRET}
+      DISABLE_DB_MIGRATIONS: "true"         # migrations run on the server
+      DISABLE_CRON_JOBS_REGISTRATION: "true" # cron registration runs on the server
+
+      # Disabled integrations (match server config)
+      MESSAGING_PROVIDER_GMAIL_ENABLED: "false"
+      CALENDAR_PROVIDER_GOOGLE_ENABLED: "false"
+      MESSAGING_PROVIDER_MICROSOFT_ENABLED: "false"
+      CALENDAR_PROVIDER_MICROSOFT_ENABLED: "false"
+
+    depends_on:
+      db:
+        condition: service_healthy
+      server:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 1024M
+    networks: [marea]
+    restart: always
+
+  db:
+    image: postgres:16
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    environment:
+      POSTGRES_DB: default
+      POSTGRES_USER: ${PG_DATABASE_USER}
+      POSTGRES_PASSWORD: ${PG_DATABASE_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_DATABASE_USER} -h localhost -d postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+    networks: [marea]
+    restart: always
+
+  redis:
+    image: redis:alpine
+    command: ["redis-server", "--maxmemory-policy", "noeviction"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+    networks: [marea]
+    restart: always
+
+  # Caddy reverse-proxy + TLS terminator for crm.marea-capital.example.
+  # Lives in this compose because VPS-2 has no pre-existing Caddy container
+  # (Phase 11 bootstrap Caddy was removed when VPS-2 was rebuilt 2026-04-06).
+  # Plan 14-04 Task 2 auto-fix (Rule 3): applied the documented fallback from
+  # 14-04-PLAN.md <interfaces> option (b) — merge Caddy into docker/vps2/docker-compose.yml.
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+      - caddy-logs:/var/log/caddy
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    networks: [marea]
+    depends_on:
+      server:
+        condition: service_healthy
+    restart: always
+
+volumes:
+  db-data:
+  server-local-data:
+  caddy-data:
+  caddy-config:
+  caddy-logs:
+
+networks:
+  marea:
+    driver: bridge

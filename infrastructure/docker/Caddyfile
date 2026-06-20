@@ -1,0 +1,38 @@
+# PocketBase API + Admin UI
+api.marea-capital.example {
+    reverse_proxy pocketbase:8090 {
+        header_down -Access-Control-Allow-Origin
+        header_down -Access-Control-Allow-Credentials
+    }
+
+    # CORS for admin panel on CF Pages and production domain
+    @cors_pages header Origin https://marea-site.pages.dev
+    @cors_prod header Origin https://marea-capital.example
+    @cors_www header Origin https://www.marea-capital.example
+
+    @cors_preflight method OPTIONS
+    handle @cors_preflight {
+        header Access-Control-Allow-Methods "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+        header Access-Control-Allow-Headers "Authorization, Content-Type"
+        header Access-Control-Allow-Credentials "true"
+        header Access-Control-Max-Age "86400"
+        header @cors_pages Access-Control-Allow-Origin "https://marea-site.pages.dev"
+        header @cors_prod Access-Control-Allow-Origin "https://marea-capital.example"
+        header @cors_www Access-Control-Allow-Origin "https://www.marea-capital.example"
+        respond "" 204
+    }
+    header @cors_pages Access-Control-Allow-Origin "https://marea-site.pages.dev"
+    header @cors_prod Access-Control-Allow-Origin "https://marea-capital.example"
+    header @cors_www Access-Control-Allow-Origin "https://www.marea-capital.example"
+    header Access-Control-Allow-Credentials "true"
+}
+
+# n8n automation
+auto.marea-capital.example {
+    reverse_proxy n8n:5678
+}
+
+# Chatwoot chat inbox
+chat.marea-capital.example {
+    reverse_proxy chatwoot-rails:3000
+}

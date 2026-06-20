@@ -1,0 +1,18 @@
+# Phase 11 base -- health endpoint for Tailscale tunnel verification
+:80, :443 {
+    respond /healthz 200
+}
+
+# Phase 14 -- Twenty CRM for Sales Lead (human-facing HTTPS)
+# Machines (n8n on VPS-1) use the Tailscale path at http://100.64.0.20:3000 instead.
+crm.marea-capital.example {
+    encode gzip
+    log {
+        output file /var/log/caddy/crm.log
+    }
+    reverse_proxy server:3000 {
+        header_up Host {host}
+        header_up X-Forwarded-For {remote}
+        header_up X-Forwarded-Proto {scheme}
+    }
+}
