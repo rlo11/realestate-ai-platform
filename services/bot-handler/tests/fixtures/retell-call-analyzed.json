@@ -1,0 +1,25 @@
+{
+  "event": "call_analyzed",
+  "call": {
+    "call_id": "retell_call_abc123",
+    "agent_id": "agent_marea_v1",
+    "from_number": "+5219985550123",
+    "to_number": "+528001234567",
+    "direction": "inbound",
+    "start_timestamp": 1735790000000,
+    "end_timestamp": 1735790180000,
+    "transcript": "Agent: Buenas tardes, bienvenido a Marea Capital...\nUser: Hola, me interesa Marea 33...",
+    "call_analysis": {
+      "call_summary": "Caller interested in Marea 33 studio; budget $250K-$500K; timeline near-term.",
+      "user_sentiment": "Positive",
+      "call_successful": true,
+      "custom_analysis_data": {
+        "name": "Juan Pérez",
+        "development_interest": "Marea 33",
+        "budget_range": "$250K–$500K",
+        "timeline": "Near-term (3–6mo)",
+        "nationality": "Mexican"
+      }
+    }
+  }
+}

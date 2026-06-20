@@ -1,0 +1,14 @@
+{
+  "event": "conversation_status_changed",
+  "id": 42,
+  "account_id": 1,
+  "inbox_id": 1,
+  "status": "open",
+  "changed_attributes": [
+    { "status": ["pending", "open"] }
+  ],
+  "contact_inbox": {
+    "contact": { "name": "Juan Pérez", "phone_number": "+5219985550123", "email": "juan@example.com" }
+  },
+  "meta": { "sender": { "name": "Juan Pérez" } }
+}

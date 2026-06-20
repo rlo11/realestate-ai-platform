@@ -1,0 +1,19 @@
+{
+  "lead_data": {
+    "name": "Pedro",
+    "phone": "+5219991234567",
+    "email": null,
+    "development_interest": null,
+    "budget": null,
+    "timeline": null,
+    "nationality": null,
+    "language": "es"
+  },
+  "conversation_id": 155,
+  "account_id": 1,
+  "inbox_id": 1,
+  "source_language": "es",
+  "private_note_text": "**Lead Qualified by AI Bot**\n\n**Name:** Pedro\n**Phone:** +5219991234567\n**Email:** ---\n**Development:** ---\n**Budget:** ---\n**Timeline:** ---\n**Nationality:** ---\n**Language:** es",
+  "idempotency_key": "handoff-155-3333",
+  "occurred_at": "2026-05-01T21:00:00Z"
+}

@@ -1,0 +1,19 @@
+{
+  "lead_data": {
+    "name": "Juan Pérez",
+    "phone": "+5219985550123",
+    "email": "juan@example.com",
+    "development_interest": "Marea 33",
+    "budget": "$250K–$500K",
+    "timeline": "Near-term (3–6mo)",
+    "nationality": "Mexican",
+    "language": "es"
+  },
+  "conversation_id": 42,
+  "account_id": 1,
+  "inbox_id": 1,
+  "source_language": "es",
+  "private_note_text": "**Lead Qualified by AI Bot**\n\n**Name:** Juan Pérez\n**Phone:** +5219985550123\n**Email:** juan@example.com\n**Development:** Marea 33\n**Budget:** $250K–$500K\n**Timeline:** Near-term (3–6mo)\n**Nationality:** Mexican\n**Language:** es",
+  "idempotency_key": "handoff-42-501",
+  "occurred_at": "2026-05-01T18:30:00Z"
+}

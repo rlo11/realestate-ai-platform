@@ -1,0 +1,19 @@
+{
+  "lead_data": {
+    "name": "Alice Smith",
+    "phone": null,
+    "email": "alice@example.com",
+    "development_interest": "Marea 33",
+    "budget": null,
+    "timeline": null,
+    "nationality": "American",
+    "language": "en"
+  },
+  "conversation_id": 101,
+  "account_id": 1,
+  "inbox_id": 1,
+  "source_language": "en",
+  "private_note_text": "**Lead Qualified by AI Bot**\n\n**Name:** Alice Smith\n**Phone:** ---\n**Email:** alice@example.com\n**Development:** Marea 33\n**Budget:** ---\n**Timeline:** ---\n**Nationality:** American\n**Language:** en",
+  "idempotency_key": "handoff-101-2001",
+  "occurred_at": "2026-05-01T20:00:00Z"
+}

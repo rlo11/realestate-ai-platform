@@ -1,0 +1,19 @@
+{
+  "lead_data": {
+    "name": "María García",
+    "phone": "+5215551234567",
+    "email": null,
+    "development_interest": "Selva 36",
+    "budget": "$500K–$1M",
+    "timeline": "Immediate (<3mo)",
+    "nationality": null,
+    "language": "es"
+  },
+  "conversation_id": 87,
+  "account_id": 1,
+  "inbox_id": 2,
+  "source_language": "es",
+  "private_note_text": "**Lead Qualified by AI Bot**\n\n**Name:** María García\n**Phone:** +5215551234567\n**Email:** ---\n**Development:** Selva 36\n**Budget:** $500K–$1M\n**Timeline:** Immediate (<3mo)\n**Nationality:** ---\n**Language:** es",
+  "idempotency_key": "handoff-87-1204",
+  "occurred_at": "2026-05-01T19:14:00Z"
+}
